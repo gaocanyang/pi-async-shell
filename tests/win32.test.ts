@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate } from "../src/core/platform/win32.ts";
+import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
+import { guardUnrootedContainment } from "../src/core/platform/containment-core.ts";
 
 function row(ProcessId: number, ParentProcessId: number, CreationDate = "20260101120000.500000+480") {
   return { ProcessId, ParentProcessId, CreationDate };
@@ -171,4 +172,53 @@ test("Windows verification reports survivors with the detached-descendant limit"
     remaining: [100, 200],
     note: "Windows containment only verifies observed processes; detached descendants may survive.",
   });
+});
+
+test("Windows cache misses refresh the snapshot while fresh hits stay cached", () => {
+  let now = 0;
+  let calls = 0;
+  let rows = [row(100, 0)];
+  const identity = createWin32Identity(() => {
+    calls++;
+    return JSON.stringify(rows);
+  }, () => now);
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+  assert.equal(calls, 1);
+
+  rows.push(row(101, 100, "20260101130000.000000+480"));
+  const born = identity.processIdentity(101);
+  assert.ok(born, "a PID absent from a fresh cached snapshot is re-queried");
+  assert.equal(calls, 2);
+  assert.equal(identity.readProcess(101)?.pid, 101);
+  assert.equal(calls, 2, "a cache hit inside 250ms does not re-query CIM");
+
+  now = 50;
+  rows.push(row(102, 100));
+  assert.equal(identity.identityAlive({ ...root, pid: 102 }), true);
+  assert.equal(calls, 3);
+});
+
+test("a Windows cancellation without process identity roots cannot report verifiedGone", async () => {
+  const containment = createWin32Containment(createWin32Identity(() => "[]"));
+  const unrooted = await containment.verifyGone("tag", []);
+  assert.equal(unrooted.gone, true, "the raw observed-process probe reports nothing alive");
+
+  const guarded = guardUnrootedContainment(unrooted, {
+    platform: "win32", hasRoots: false, confirmedExit: false, note: WINDOWS_CONTAINMENT_NOTE,
+  });
+  assert.equal(guarded.gone, false);
+  assert.match(guarded.note ?? "", /Windows/);
+  assert.match(guarded.note ?? "", /observed processes/);
+  assert.match(guarded.note ?? "", /identity roots/);
+
+  assert.equal(guardUnrootedContainment(unrooted, {
+    platform: "win32", hasRoots: false, confirmedExit: true, note: WINDOWS_CONTAINMENT_NOTE,
+  }).gone, true, "a confirmed sealed exit does not need cancellation roots");
+  assert.equal(guardUnrootedContainment(unrooted, {
+    platform: "win32", hasRoots: true, confirmedExit: false, note: WINDOWS_CONTAINMENT_NOTE,
+  }).gone, true, "captured identity roots keep the normal containment result");
+  assert.equal(guardUnrootedContainment(unrooted, {
+    platform: "linux", hasRoots: false, confirmedExit: false,
+  }).gone, true);
 });

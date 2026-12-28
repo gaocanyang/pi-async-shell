@@ -18,13 +18,14 @@ export interface PlatformCapabilities {
 export function capabilitiesFor(platform: NodeJS.Platform): PlatformCapabilities {
   const linux = platform === "linux";
   const darwin = platform === "darwin";
+  const windows = platform === "win32";
   return {
     platform,
     procfs: linux,
     signals: linux || darwin,
-    pty: linux || darwin,
-    identity: linux || darwin,
-    supported: linux || darwin,
+    pty: linux || darwin || windows,
+    identity: linux || darwin || windows,
+    supported: linux || darwin || windows,
   };
 }
 

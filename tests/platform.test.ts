@@ -62,7 +62,7 @@ test("platform capabilities select the supported implementation", () => {
   assert.equal(capabilitiesFor("darwin").pty, true);
 
   assert.deepEqual(capabilitiesFor("win32"), {
-    platform: "win32", procfs: false, signals: false, pty: false, identity: false, supported: false,
+    platform: "win32", procfs: false, signals: false, pty: true, identity: true, supported: true,
   });
   assert.equal(platform, process.platform);
   assert.equal(procfs, capabilitiesFor(process.platform).procfs);
@@ -74,7 +74,7 @@ test("assertSupported accepts Linux and macOS and refuses the rest", async () =>
   const { assertSupported } = await import("../src/core/platform/capabilities.ts");
   assert.doesNotThrow(() => assertSupported("linux"));
   assert.doesNotThrow(() => assertSupported("darwin"));
-  assert.throws(() => assertSupported("win32"), /does not support win32/);
+  assert.doesNotThrow(() => assertSupported("win32"));
   assert.throws(() => assertSupported("freebsd"), /does not support freebsd/);
 });
 

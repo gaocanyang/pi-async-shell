@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { randomBytes } from "node:crypto";
-import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { bootId, identityAlive, processIdentity } from "./platform/identity.ts";
+import { linkSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { bootId, identityAlive, processIdentity, refreshProcessCache } from "./platform/identity.ts";
 import type { RegistryPaths } from "./paths.ts";
 
 export interface LockHolder {
@@ -35,18 +35,18 @@ export function acquireWorkspaceLock(paths: RegistryPaths, sessionId: string): L
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
-      writeFileSync(paths.lockFile, JSON.stringify(holder), { flag: "wx" });
+      publishLock(paths.lockFile, holder);
       return { owned: true, holder };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") return { owned: false, reason: String(error) };
       const existing = readLock(paths);
-      if (existing && identityAlive({ bootId: existing.bootId, pid: existing.pid, start: existing.start })) {
+      if (existing && lockHolderAlive(existing)) {
         return { owned: false, holder: existing, reason: "another process owns this workspace" };
       }
-      if (!removeStaleLock(paths)) {
+      if (!removeStaleLock(paths, existing)) {
         const current = readLock(paths);
-        if (current && identityAlive({ bootId: current.bootId, pid: current.pid, start: current.start })) {
+        if (current && lockHolderAlive(current)) {
           return { owned: false, holder: current, reason: "another process owns this workspace" };
         }
       }
@@ -82,20 +82,41 @@ export function releaseWorkspaceLock(paths: RegistryPaths, ownerToken: string): 
   restoreLock(temporary, paths.lockFile);
 }
 
-function removeStaleLock(paths: RegistryPaths): boolean {
+function removeStaleLock(paths: RegistryPaths, expected: LockHolder | undefined): boolean {
   const temporary = `${paths.lockFile}.stale-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
-    renameSync(paths.lockFile, temporary);
+    linkSync(paths.lockFile, temporary);
   } catch {
     return false;
   }
-  const moved = readLockFile(temporary);
-  if (moved && identityAlive({ bootId: moved.bootId, pid: moved.pid, start: moved.start })) {
-    restoreLock(temporary, paths.lockFile);
-    return false;
+  try {
+    const moved = readLockFile(temporary);
+    const sameRecord = expected
+      ? moved?.pid === expected.pid && moved.start === expected.start && moved.ownerToken === expected.ownerToken
+      : !moved;
+    if (!sameRecord) return false;
+    try {
+      const current = lstatSync(paths.lockFile);
+      const linked = lstatSync(temporary);
+      if (current.dev !== linked.dev || current.ino !== linked.ino) return false;
+      safeUnlink(paths.lockFile);
+      return true;
+    } catch {
+      return false;
+    }
+  } finally {
+    safeUnlink(temporary);
   }
-  safeUnlink(temporary);
-  return true;
+}
+
+function publishLock(lockFile: string, holder: LockHolder): void {
+  const candidate = `${lockFile}.candidate-${process.pid}-${randomBytes(6).toString("hex")}`;
+  writeFileSync(candidate, JSON.stringify(holder), { flag: "wx" });
+  try {
+    linkSync(candidate, lockFile);
+  } finally {
+    safeUnlink(candidate);
+  }
 }
 
 function readLockFile(path: string): LockHolder | undefined {
@@ -121,4 +142,15 @@ function safeUnlink(path: string): void {
 
 function readStart(pid: number): number | undefined {
   return processIdentity(pid)?.start;
+}
+
+function lockHolderAlive(holder: LockHolder): boolean {
+  const identity = { bootId: holder.bootId, pid: holder.pid, start: holder.start };
+  if (process.platform !== "win32") return identityAlive(identity);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    refreshProcessCache();
+    if (identityAlive(identity)) return true;
+    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 75);
+  }
+  return false;
 }

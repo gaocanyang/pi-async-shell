@@ -29,6 +29,10 @@ export const descendantsOf = impl.descendantsOf;
 export const groupMembers = impl.groupMembers;
 export const taggedPids = impl.taggedPids;
 
+export function refreshProcessCache(): void {
+  if (platform === "win32") win32.refresh();
+}
+
 export { assertSupported } from "./capabilities.ts";
 export { sleep } from "./containment-core.ts";
 export type { ProcEntry, ProcIdentity, ProcStat, ProcessGroupRef };

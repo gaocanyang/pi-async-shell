@@ -16,7 +16,12 @@ export function tempCwd(prefix = "pas-test-"): string {
 }
 
 process.once("exit", () => {
-  for (const path of temporaryDirectories) rmSync(path, { recursive: true, force: true });
+  if (process.env.PI_ASYNC_SHELL_KEEP_TEST_DIRS === "1") return;
+  for (const path of temporaryDirectories) {
+    try {
+      rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {}
+  }
   temporaryDirectories.clear();
 });
 

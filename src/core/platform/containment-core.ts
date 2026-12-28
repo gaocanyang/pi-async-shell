@@ -56,6 +56,19 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 }
 
+export function guardUnrootedContainment(
+  result: VerifyResult,
+  options: { platform: NodeJS.Platform; hasRoots: boolean; confirmedExit: boolean; note?: string },
+): VerifyResult {
+  if (options.platform !== "win32" || options.hasRoots || options.confirmedExit) return result;
+  const reason = "no process identity roots were captured, so cancellation cannot prove unobserved processes are gone";
+  return {
+    gone: false,
+    remaining: result.remaining,
+    note: [options.note, reason].filter(Boolean).join("; "),
+  };
+}
+
 export function createContainment(identity: ContainmentIdentity, platform: ContainmentOptions = {}): {
   fence(options: FenceOptions): Promise<FenceResult>;
   signalGroup(pgid: number | undefined, signal: NodeJS.Signals): boolean;

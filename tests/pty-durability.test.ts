@@ -8,9 +8,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { ShellRegistry } from "../src/core/registry.ts";
-import { taggedPids } from "../src/core/platform/identity.ts";
+import { descendantsOf, identityAlive, processIdentity, taggedPids, refreshProcessCache } from "../src/core/platform/identity.ts";
 import { pty, signals } from "../src/core/platform/capabilities.ts";
 import { acquireWorkspaceLock } from "../src/core/workspace-lock.ts";
+import { isTerminal } from "../src/core/types.ts";
 import { sleep, tempCwd, waitFor } from "./helpers.ts";
 
 const producer = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "pty-producer.ts");
@@ -33,10 +34,22 @@ async function startProducer(
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
+  let stderr = "";
+  let exited: string | undefined;
   child.stdout?.on("data", (data: Buffer) => {
     output += data.toString("utf8");
   });
-  assert.equal(await waitFor(() => output.includes("\n"), 30_000), true, `the producer must report a handle: ${output}`);
+  child.stderr?.on("data", (data: Buffer) => {
+    stderr += data.toString("utf8");
+  });
+  child.once("error", (error) => { exited = `producer error: ${error.message}`; });
+  child.once("exit", (code, signal) => {
+    exited ??= `producer exited early (code=${code}, signal=${signal})`;
+  });
+  const reported = await waitFor(() => exited !== undefined || output.includes("\n"), 30_000);
+  if (!reported || exited !== undefined || !output.includes("\n")) {
+    throw new Error(`the producer must report a handle: ${exited ?? "timed out"}\nstdout:\n${output}\nstderr:\n${stderr}`);
+  }
   const record = JSON.parse(output.trim().split("\n")[0] as string) as Record;
   return { child, record, logPath: join(record.dir, "combined.log") };
 }
@@ -129,12 +142,45 @@ test("an unpromoted session pty stops when its owner is killed", { timeout: 30_0
   assert.equal(record.scope, "session");
   assert.equal(await waitFor(() => countTicks(logPath) >= 3, 20_000), true);
 
-  child.kill("SIGKILL");
+  const observer = process.platform === "win32"
+    ? new ShellRegistry({ cwd, sessionId: "producer" })
+    : undefined;
+  try {
+    if (observer && process.platform === "win32") {
+      refreshProcessCache();
+      const rawMeta = JSON.parse(readFileSync(join(record.dir, "meta.json"), "utf8")) as Parameters<typeof observer.get>[0] extends never ? never : import("../src/core/types.ts").ShellMeta;
+      assert.ok(rawMeta.pid, "meta.json names the supervisor PID");
+      const supervisor = processIdentity(rawMeta.pid);
+      assert.ok(supervisor, "the supervisor identity must be observable before owner exit");
+      const observed = [supervisor];
+      for (const pid of descendantsOf([supervisor])) {
+        if (pid === supervisor.pid) continue;
+        const identity = processIdentity(pid);
+        if (identity) observed.push(identity);
+      }
+      const internal = observer as unknown as {
+        restoreExecution(handle: typeof rawMeta, meta: typeof rawMeta, dir: string): object;
+        watchExitRecord(exec: object): void;
+      };
+      internal.watchExitRecord(internal.restoreExecution(rawMeta, rawMeta, record.dir));
 
-  assert.equal(await waitFor(() => taggedPids(record.id).length === 0, 15_000), true, "stdin EOF must tear down the terminal tree");
+      child.kill("SIGKILL");
+      assert.equal(await waitFor(() => {
+        refreshProcessCache();
+        const diskMeta = JSON.parse(readFileSync(join(record.dir, "meta.json"), "utf8")) as { status: Parameters<typeof isTerminal>[0] };
+        return isTerminal(diskMeta.status) && observer.get(record.id) !== undefined &&
+          isTerminal(observer.get(record.id)!.status) && observed.every((identity) => !identityAlive(identity));
+      }, 15_000, 200), true, "stdin EOF must exit the supervisor and its observed tree and seal meta.status");
+    } else {
+      child.kill("SIGKILL");
+      assert.equal(await waitFor(() => taggedPids(record.id).length === 0, 15_000), true, "stdin EOF must tear down the terminal tree");
+    }
   const before = countTicks(logPath);
   await sleep(150);
   assert.equal(countTicks(logPath), before, "a dead terminal must not keep recording ticks");
+  } finally {
+    await observer?.shutdown("quit");
+  }
 });
 
 test("an unpromoted session pipe stops when its owner is killed", { timeout: 30_000, skip: !signals }, async () => {

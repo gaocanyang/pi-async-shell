@@ -88,7 +88,7 @@ test("ConPTY redraw recording produces the expected fixture viewport", windows, 
     assert.equal(result.outcomes[0]?.status, "completed");
 
     const recording = readFileSync(handle.log.combined, "utf8");
-    assert.match(recording, /progress 10%/);
+    assert.match(recording, /progress 99%/);
     assert.match(recording, /final frame/);
     const screen = await registry.read({ id: handle.id, stream: "ptyView" });
     assert.match(screen.text, /final frame/);

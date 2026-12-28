@@ -64,7 +64,15 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
 
   function readProcess(pid: number): ProcEntry | undefined {
     listProcesses();
+    const cached = byPid.get(pid);
+    if (cached) return cached;
+    refresh();
+    listProcesses();
     return byPid.get(pid);
+  }
+
+  function refresh(): void {
+    expires = -Infinity;
   }
 
   function processIdentity(pid: number): ProcIdentity | undefined {
@@ -98,12 +106,12 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
 
   return { bootId, readProcess, processIdentity, pgidOf: () => undefined, identityAlive,
     listProcesses, descendantsOf, groupMembers: () => [], taggedPids: () => [],
-    refresh: () => { expires = -Infinity; } };
+    refresh };
 }
 
 const defaultIdentity = createWin32Identity();
 export const { bootId, readProcess, processIdentity, pgidOf, identityAlive, listProcesses,
-  descendantsOf, groupMembers, taggedPids } = defaultIdentity;
+  descendantsOf, groupMembers, taggedPids, refresh } = defaultIdentity;
 
 export const WINDOWS_CONTAINMENT_NOTE = "Windows containment only verifies observed processes; detached descendants may survive.";
 
