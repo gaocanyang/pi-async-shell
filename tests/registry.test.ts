@@ -69,7 +69,10 @@ test("an unexpected supervisor exit cleans up the command without claiming it ne
     assert.match(result.outcomes[0]?.error ?? "", /command's outcome is unknown/i);
     assert.equal(result.outcomes[0]?.exitCode, null, "the supervisor's exit code is not the command's");
     assert.equal(result.outcomes[0]?.signal, null, "the supervisor's signal is not the command's");
-    assert.equal(identityAlive(commandIdentity), false, "the real command is gone, including zombie and pid-reuse checks");
+    assert.equal(await waitFor(() => {
+      refreshProcessCache();
+      return !identityAlive(commandIdentity);
+    }, 10_000, 250), true, "the real command is gone, including zombie and pid-reuse checks");
   } finally {
     if (commandIdentity && identityAlive(commandIdentity)) {
       try {
@@ -200,6 +203,25 @@ test("aborting an await detaches the waiter only", async () => {
     }
     const status = registry.status({ id: handle.id });
     assert.equal(status.handles[0]?.status, "running");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("an output wait deadline holds after an event-loop stall instead of reporting a late inline settle", async () => {
+  const registry = makeRegistry(tempCwd("pas-await-stall-"));
+  try {
+    const handle = await registry.start({ command: "sleep 0.2; echo done", scope: "session" });
+    const pending = registry.awaitHandles(
+      { ids: handle.id, waitMs: 50 },
+      undefined,
+      { consumeOnTimeout: false },
+    );
+    const busyUntil = performance.now() + 400;
+    while (performance.now() < busyUntil) {}
+    const result = await pending;
+    assert.equal(result.timedOutWaiting, true, "a deadline that elapsed during an event-loop stall is timed out");
+    assert.equal(Boolean(registry.status({ id: handle.id }).handles[0]?.consumedByAwait), false, "the late settle is not marked consumedByAwait");
   } finally {
     await registry.shutdown("quit");
   }

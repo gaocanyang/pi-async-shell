@@ -862,6 +862,8 @@ export class ShellRegistry {
       return false;
     };
 
+    const deadlineAt = performance.now() + waitMs;
+
     return await new Promise<ShellAwaitResult>((resolve) => {
       let done = false;
 
@@ -872,12 +874,13 @@ export class ShellRegistry {
         clearTimeout(timer);
         unsubscribe();
         signal?.removeEventListener("abort", onAbort);
+        const timedOut = timedOutWaiting || (waitMs > 0 && performance.now() > deadlineAt);
         const outcomes: ShellHandle[] = [];
         const stillRunning: ShellHandle[] = [];
         for (const exec of execs) {
           if (isExecutionSettled(exec.lifecycle)) {
             outcomes.push({ ...exec.handle });
-            if (!aborted && options?.consumeSettles !== false && (options?.consumeOnTimeout !== false || !timedOutWaiting)) {
+            if (!aborted && options?.consumeSettles !== false && (options?.consumeOnTimeout !== false || !timedOut)) {
               exec.handle.consumedByAwait = true;
               exec.meta.consumedByAwait = true;
               this.persistLater(exec);
@@ -896,7 +899,7 @@ export class ShellRegistry {
         resolve({
           condition: until.kind,
           settled: outcomes.length === execs.length,
-          timedOutWaiting,
+          timedOutWaiting: timedOut,
           matched,
           outcomes,
           stillRunning,

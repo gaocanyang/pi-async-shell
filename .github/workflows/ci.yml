@@ -85,6 +85,35 @@ jobs:
         run: >-
           node --test --test-concurrency=1 --test-reporter=tap --test-timeout=120000
           "tests/**/*.test.ts"
+      - name: Probe handles after extension e2e run
+        if: always()
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $probe = @'
+          import { run } from "node:test";
+          const stream = run({ files: ["tests/extension-e2e.test.ts"], concurrency: 1, timeout: 120000, isolation: "none" });
+          stream.on("data", (chunk) => { if (chunk.type === "test:fail") console.log("PROBE_FAIL", chunk.data?.name, String(chunk.data?.details?.error?.message ?? "").slice(0, 300)); });
+          stream.on("end", () => {
+            setTimeout(() => {
+              const handles = process._getActiveHandles();
+              const requests = process._getActiveRequests();
+              console.log("PROBE_HANDLE_COUNTS", JSON.stringify(handles.reduce((acc, h) => { const k = h?.constructor?.name ?? typeof h; acc[k] = (acc[k] ?? 0) + 1; return acc; }, {})));
+              console.log("PROBE_REQUEST_COUNTS", JSON.stringify(requests.reduce((acc, h) => { const k = h?.constructor?.name ?? typeof h; acc[k] = (acc[k] ?? 0) + 1; return acc; }, {})));
+              for (const h of handles) {
+                try {
+                  if (h.constructor?.name === "Timeout") continue;
+                  console.log("PROBE_HANDLE", h.constructor?.name, JSON.stringify({ key: h._connectionKey, path: h._sockname ?? h.path, destroyed: h.destroyed, fd: h.fd ?? h._handle?.fd ?? undefined }));
+                } catch {}
+              }
+              process.exit(0);
+            }, 3000).unref();
+          });
+          stream.resume();
+          '@
+          Set-Content -Path probe-e2e.mjs -Value $probe -Encoding utf8
+          node probe-e2e.mjs
+          Remove-Item probe-e2e.mjs -Force -ErrorAction SilentlyContinue
       - name: Capture ConPTY fixture sample
         if: always()
         shell: pwsh
