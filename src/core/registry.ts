@@ -69,7 +69,7 @@ import {
   writeJsonAtomicSync,
   type SealedExitRecord,
 } from "./records.ts";
-import { applyPipelineStatus, resolveShell, shellArguments, shellPtyArguments, type ShellPolicy } from "./shell-policy.ts";
+import { applyPipelineStatus, resolveShell, shellArguments, shellCommandEnvironment, shellPtyArguments, type ShellPolicy } from "./shell-policy.ts";
 import { ptyInputPath, readPtySize, resolvePtySize, spawnPipe, spawnPty } from "./spawn.ts";
 import {
   isTerminal,
@@ -396,7 +396,10 @@ export class ShellRegistry {
       command: params.command,
       cwd: params.cwd ?? this.cwd,
       env: this.env,
-      envOverrides: params.env,
+      envOverrides: {
+        ...params.env,
+        ...shellCommandEnvironment(this.shell.shell, params.command, process.platform),
+      },
       shell: this.shell.shell,
       shellArgs: shellArguments(this.shell.shell, params.command),
       dir: exec.handle.log.dir,
@@ -428,7 +431,10 @@ export class ShellRegistry {
       command: params.command,
       cwd: params.cwd ?? this.cwd,
       env: this.env,
-      envOverrides: params.env,
+      envOverrides: {
+        ...params.env,
+        ...shellCommandEnvironment(this.shell.shell, params.command, process.platform),
+      },
       shell: this.shell.shell,
       shellArgs: shellPtyArguments(this.shell.shell, params.command),
       dir,
@@ -1363,6 +1369,7 @@ export class ShellRegistry {
     const adopted: string[] = [];
     const lost: string[] = [];
     const finalized: string[] = [];
+    refreshProcessCache();
     for (const record of this.scanWorkspaceRecords()) {
       const { handle, dir, meta } = record;
       if (this.executions.has(handle.id)) continue;
@@ -1387,7 +1394,6 @@ export class ShellRegistry {
       }
 
       let alive = false;
-      refreshProcessCache();
       if (meta.identity) alive = identityAlive(meta.identity);
       if (!alive) {
         alive = await this.logIsAdvancing(handle);

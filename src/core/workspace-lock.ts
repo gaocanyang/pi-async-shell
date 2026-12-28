@@ -141,16 +141,18 @@ function safeUnlink(path: string): void {
 }
 
 function readStart(pid: number): number | undefined {
+  const first = processIdentity(pid)?.start;
+  if (first !== undefined || process.platform !== "win32") return first;
+  refreshProcessCache();
   return processIdentity(pid)?.start;
 }
 
 function lockHolderAlive(holder: LockHolder): boolean {
   const identity = { bootId: holder.bootId, pid: holder.pid, start: holder.start };
   if (process.platform !== "win32") return identityAlive(identity);
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    refreshProcessCache();
-    if (identityAlive(identity)) return true;
-    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 75);
-  }
-  return false;
+  refreshProcessCache();
+  if (!identityAlive(identity)) return false;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  refreshProcessCache();
+  return identityAlive(identity);
 }

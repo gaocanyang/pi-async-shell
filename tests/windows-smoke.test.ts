@@ -117,3 +117,54 @@ test("ConPTY accepts input and renders the recorded terminal", windows, async ()
     await registry.shutdown("quit");
   }
 });
+
+test("Git Bash runs multiline and quoted scripts intact", windows, async () => {
+  const registry = new ShellRegistry({ cwd: tempCwd("pas-bash-multi-"), sessionId: "bash-multi" });
+  try {
+    const command = [
+      "set -euo pipefail",
+      "value='single \"double\" $literal'",
+      "printf 'ML_BEGIN\\n'",
+      "printf 'value=%s\\n' \"$value\"",
+      'if [ -n "$value" ]; then',
+      "  cat <<'EOF'",
+      'heredoc "quoted" $HOME',
+      "  second line",
+      "EOF",
+      "fi",
+      "printf 'ML_END\\n'",
+    ].join("\n");
+    const handle = await registry.start({ command, scope: "session" });
+    const result = await registry.awaitHandles({ ids: handle.id, waitMs: 30_000 });
+    assert.equal(result.outcomes[0]?.status, "completed", result.outcomes[0]?.error);
+    const output = await registry.read({ id: handle.id, stream: "combined", stripAnsi: true });
+    assert.match(output.text, /value=single "double" \$literal/);
+    assert.match(output.text, /heredoc "quoted" \$HOME/);
+    assert.match(output.text, /  second line/);
+    assert.match(output.text, /ML_END/);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("Git Bash runs commands longer than 16 KB intact on pipe and PTY", windows, async () => {
+  const registry = new ShellRegistry({ cwd: tempCwd("pas-bash-long-"), sessionId: "bash-long" });
+  const tokens = Array.from({ length: 280 }, (_, i) => `tok${String(i).padStart(3, "0")}_${"x".repeat(40)}`);
+  const command = [
+    "if [ -n \"" + '${PI_ASYNC_SHELL_COMMAND+x}' + "\" ]; then printf 'ENV_LEAK\\n'; exit 7; fi",
+    ...tokens.map((token) => `printf '%s\\n' '${token}'`),
+  ].join("\n");
+  assert.ok(command.length > 16_000);
+  try {
+    for (const binding of ["pipe", "pty"] as const) {
+      const handle = await registry.start({ command, binding, scope: "session" });
+      const result = await registry.awaitHandles({ ids: handle.id, waitMs: 45_000 });
+      assert.equal(result.outcomes[0]?.status, "completed", `${binding}: ${result.outcomes[0]?.error}`);
+      const output = await registry.read({ id: handle.id, stream: "combined", mode: "tail", lines: 2000, maxBytes: 51_200, stripAnsi: true });
+      assert.doesNotMatch(output.text, /ENV_LEAK/);
+      for (const token of tokens) assert.ok(output.text.includes(token), `${binding} lost token ${token}`);
+    }
+  } finally {
+    await registry.shutdown("quit");
+  }
+});

@@ -222,3 +222,20 @@ test("a Windows cancellation without process identity roots cannot report verifi
     platform: "linux", hasRoots: false, confirmedExit: false,
   }).gone, true);
 });
+
+test("Windows CIM queries retry transient startup failures and fall back to loaded snapshots", () => {
+  let calls = 0;
+  let failRefresh = false;
+  const identity = createWin32Identity(() => {
+    calls++;
+    if (calls === 1 || failRefresh) throw new Error("spawnSync powershell.exe ETIMEDOUT");
+    return JSON.stringify([row(100, 0)]);
+  }, () => 0);
+  const root = identity.processIdentity(100);
+  assert.ok(root, "a failed first CIM process is retried before failing identity lookup");
+  assert.equal(calls, 2);
+
+  failRefresh = true;
+  assert.doesNotThrow(() => identity.processIdentity(999));
+  assert.equal(identity.identityAlive(root), true, "a failed refresh keeps serving the loaded snapshot");
+});

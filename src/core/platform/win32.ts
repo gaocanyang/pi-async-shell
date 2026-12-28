@@ -47,7 +47,17 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
   let cachedBootId: string | undefined;
   let snapshot: ProcEntry[] = [];
   let byPid = new Map<number, ProcEntry>();
+  let loadedOnce = false;
   let expires = -Infinity;
+
+  function queryProcesses(): ProcEntry[] {
+    const args = ["-NoProfile", "-NonInteractive", "-Command", query];
+    try {
+      return parseCimProcesses(exec("powershell.exe", args));
+    } catch {
+      return parseCimProcesses(exec("powershell.exe", args));
+    }
+  }
 
   function bootId(): string {
     return cachedBootId ??= String(Math.round((Date.now() - uptime() * 1000) / 10_000));
@@ -55,9 +65,15 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
 
   function listProcesses(): ProcEntry[] {
     if (now() >= expires) {
-      snapshot = parseCimProcesses(exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query]));
-      byPid = new Map(snapshot.map((row) => [row.pid, row]));
-      expires = now() + 250;
+      try {
+        snapshot = queryProcesses();
+        byPid = new Map(snapshot.map((row) => [row.pid, row]));
+        loadedOnce = true;
+        expires = now() + 250;
+      } catch (error) {
+        if (!loadedOnce) throw error;
+        expires = now() + 100;
+      }
     }
     return snapshot;
   }
@@ -66,8 +82,10 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
     listProcesses();
     const cached = byPid.get(pid);
     if (cached) return cached;
-    refresh();
-    listProcesses();
+    try {
+      refresh();
+      listProcesses();
+    } catch {}
     return byPid.get(pid);
   }
 
