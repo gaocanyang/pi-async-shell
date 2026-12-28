@@ -1465,6 +1465,24 @@ export class ShellRegistry {
           };
           exec.identities.push(exec.identity);
           exec.meta.identity = exec.identity;
+        } else if (exec.handle.pid) {
+          const identity = processIdentity(exec.handle.pid);
+          if (identity) {
+            exec.identity = identity;
+            exec.meta.identity = identity;
+            if (!exec.identities.some((known) => known.pid === identity.pid && known.start === identity.start)) {
+              exec.identities.push(identity);
+            }
+            try {
+              writeJsonAtomicSync(pidPath, {
+                pid: identity.pid,
+                pgid: identity.pgid,
+                starttime: identity.start,
+                bootId: identity.bootId,
+                ...(exec.handle.binding === "pty" ? { input: ptyInputPath(exec.handle.log.dir, exec.handle.id) } : {}),
+              });
+            } catch {}
+          }
         }
       }
       this.refreshBytesFromFiles(exec);

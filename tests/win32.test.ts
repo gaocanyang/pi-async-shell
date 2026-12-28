@@ -223,19 +223,45 @@ test("a Windows cancellation without process identity roots cannot report verifi
   }).gone, true);
 });
 
-test("Windows CIM queries retry transient startup failures and fall back to loaded snapshots", () => {
+test("Windows CIM failures make one bounded attempt, back off 1000ms, and fail lock liveness closed", () => {
+  let now = 0;
   let calls = 0;
-  let failRefresh = false;
+  let failCim = true;
   const identity = createWin32Identity(() => {
     calls++;
-    if (calls === 1 || failRefresh) throw new Error("spawnSync powershell.exe ETIMEDOUT");
+    if (failCim) throw new Error("spawnSync powershell.exe ETIMEDOUT");
     return JSON.stringify([row(100, 0)]);
-  }, () => 0);
-  const root = identity.processIdentity(100);
-  assert.ok(root, "a failed first CIM process is retried before failing identity lookup");
-  assert.equal(calls, 2);
+  }, () => now);
 
-  failRefresh = true;
-  assert.doesNotThrow(() => identity.processIdentity(999));
-  assert.equal(identity.identityAlive(root), true, "a failed refresh keeps serving the loaded snapshot");
+  const probe = { bootId: identity.bootId(), pid: 100, start: parseCreationDate("20260101120000.500000+480")! };
+  assert.equal(identity.lockLiveness(probe), "unknown", "a failed first CIM query is unknown, not proof the holder is dead");
+  assert.equal(calls, 1, "a failed CIM query is not immediately retried inside the same call");
+  assert.equal(identity.processIdentity(100), undefined);
+  assert.equal(calls, 1, "backoff suppresses further PowerShell spawns during the 1000ms window");
+
+  now = 999;
+  identity.refresh();
+  assert.equal(identity.lockLiveness(probe), "unknown");
+  assert.equal(calls, 1, "explicit refresh does not bypass failure backoff");
+
+  now = 1000;
+  failCim = false;
+  assert.equal(identity.lockLiveness(probe), "alive", "a lock check after backoff queries CIM and confirms the live holder");
+  assert.equal(calls, 2);
+  assert.equal(identity.lockLiveness({ ...probe, pid: 999 }), "dead", "confirmed absence in a fresh snapshot is dead");
+  assert.equal(calls, 3, "each lock liveness probe refreshes the snapshot outside failure backoff");
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+  assert.equal(identity.lockLiveness({ ...root, start: root.start + 1 }), "dead", "a mismatched start time is dead");
+  assert.equal(identity.lockLiveness({ ...root, bootId: "different-boot" }), "dead", "a different boot id is dead");
+
+  const beforeFailure = calls;
+  now += 250;
+  failCim = true;
+  assert.equal(identity.lockLiveness(root), "unknown", "a failed refresh with only a stale snapshot is unknown");
+  assert.equal(calls, beforeFailure + 1);
+  assert.equal(identity.identityAlive(root), true, "general liveness still reuses the loaded snapshot");
+  assert.equal(calls, beforeFailure + 1, "reuse of the stale snapshot stays inside the backoff budget");
+  assert.equal(identity.lockLiveness(root), "unknown", "repeated lock checks inside failure backoff stay unknown");
+  assert.equal(calls, beforeFailure + 1, "repeated lock checks inside backoff do not spawn PowerShell");
 });

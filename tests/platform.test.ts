@@ -70,12 +70,13 @@ test("platform capabilities select the supported implementation", () => {
   assert.equal(pty, capabilitiesFor(process.platform).pty);
 });
 
-test("assertSupported accepts Linux and macOS and refuses the rest", async () => {
+test("assertSupported accepts Linux, macOS and Windows and refuses the rest", async () => {
   const { assertSupported } = await import("../src/core/platform/capabilities.ts");
   assert.doesNotThrow(() => assertSupported("linux"));
   assert.doesNotThrow(() => assertSupported("darwin"));
   assert.doesNotThrow(() => assertSupported("win32"));
   assert.throws(() => assertSupported("freebsd"), /does not support freebsd/);
+  assert.throws(() => assertSupported("freebsd"), /Supported platforms: linux, darwin, win32\./);
 });
 
 test("darwin boot id parses sysctl kern.boottime", () => {

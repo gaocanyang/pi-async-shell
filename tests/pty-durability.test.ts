@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { ShellRegistry } from "../src/core/registry.ts";
 import { descendantsOf, identityAlive, processIdentity, taggedPids, refreshProcessCache } from "../src/core/platform/identity.ts";
 import { pty, signals } from "../src/core/platform/capabilities.ts";
-import { acquireWorkspaceLock } from "../src/core/workspace-lock.ts";
+import { acquireWorkspaceLockAsync } from "../src/core/workspace-lock.ts";
 import { isTerminal } from "../src/core/types.ts";
 import { sleep, tempCwd, waitFor } from "./helpers.ts";
 
@@ -69,7 +69,7 @@ async function adoptAndDrive(cwd: string, record: Record, logPath: string, bindi
     env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? undefined : "/bin/sh" },
   });
   try {
-    const lock = acquireWorkspaceLock(adopter.paths, "adopter");
+    const lock = await acquireWorkspaceLockAsync(adopter.paths, "adopter");
     assert.equal(lock.owned, true, "a dead owner's lock is stale, not held");
     adopter.setWorkspaceOwner(lock.owned, lock.holder?.pid);
 
@@ -123,7 +123,7 @@ test("a promoted pty survives the Pi that promoted it", { timeout: 90_000, skip:
   await adoptAndDrive(cwd, record, logPath);
 });
 
-test("a promoted default pipe survives the Pi that promoted it", { timeout: 90_000, skip: !signals }, async () => {
+test("a promoted default pipe survives the Pi that promoted it", { timeout: 90_000 }, async () => {
   const cwd = tempCwd("pas-pipe-promote-");
   const { child, record, logPath } = await startProducer(cwd, "promote", "pipe");
   assert.equal(record.scope, "workspace");
@@ -183,15 +183,34 @@ test("an unpromoted session pty stops when its owner is killed", { timeout: 30_0
   }
 });
 
-test("an unpromoted session pipe stops when its owner is killed", { timeout: 30_000, skip: !signals }, async () => {
+test("an unpromoted session pipe stops when its owner is killed", {
+  timeout: 60_000,
+  skip: process.platform !== "win32" && !signals ? "requires POSIX signal tags or win32 identity tracking" : false,
+}, async () => {
   const cwd = tempCwd("pas-pipe-owner-loss-");
   const { child, record, logPath } = await startProducer(cwd, "session", "pipe");
   assert.equal(record.scope, "session");
   assert.equal(await waitFor(() => countTicks(logPath) >= 3, 15_000), true);
 
+  let supervisor: ReturnType<typeof processIdentity>;
+  if (process.platform === "win32") {
+    refreshProcessCache();
+    const meta = JSON.parse(readFileSync(join(record.dir, "meta.json"), "utf8")) as { pid?: number };
+    assert.ok(meta.pid, "meta.json names the supervisor PID");
+    supervisor = processIdentity(meta.pid);
+    assert.ok(supervisor, "the supervisor identity is observable before owner exit");
+  }
+
   child.kill("SIGKILL");
-  assert.equal(await waitFor(() => taggedPids(record.id).length === 0, 15_000), true, "stdin EOF must tear down the pipe tree");
+  if (process.platform === "win32") {
+    assert.equal(await waitFor(() => {
+      refreshProcessCache();
+      return !identityAlive(supervisor!);
+    }, 20_000, 250), true, "stdin EOF must stop the supervisor process");
+  } else {
+    assert.equal(await waitFor(() => taggedPids(record.id).length === 0, 15_000), true, "stdin EOF must tear down the pipe tree");
+  }
   const before = countTicks(logPath);
-  await sleep(150);
+  await sleep(process.platform === "win32" ? 500 : 150);
   assert.equal(countTicks(logPath), before, "a dead pipe execution must not keep recording ticks");
 });

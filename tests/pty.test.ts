@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { keyToBytes } from "../src/core/keys.ts";
 import { ptyInputPath } from "../src/core/spawn.ts";
-import { pty } from "../src/core/platform/capabilities.ts";
+import { procfs, pty, signals } from "../src/core/platform/capabilities.ts";
 import { resolveShell } from "../src/core/shell-policy.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
 
@@ -116,7 +116,9 @@ test("ptyView is the rendered screen, not the raw stream", { skip: !pty }, async
   }
 });
 
-test("a pty does not hand its command an ignored SIGINT", { skip: !pty || process.platform !== "linux" }, async () => {
+test("a pty does not hand its command an ignored SIGINT", {
+  skip: !pty ? "requires PTY support" : !procfs ? "requires procfs for /proc/self/status SigIgn" : false,
+}, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
     const handle = await registry.start({
@@ -137,8 +139,14 @@ test("a pty does not hand its command an ignored SIGINT", { skip: !pty || proces
 test("a pty cancel interrupts the terminal instead of waiting out the grace period", { skip: !pty }, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
-    const handle = await registry.start({ command: "cat", binding: "pty", scope: "session" });
+    const handle = await registry.start({ command: "printf 'CAT_READY\\n'; exec cat", binding: "pty", scope: "session" });
     await waitForStdin(handle.log.dir, handle.id);
+    const ready = await registry.awaitHandles({
+      ids: handle.id,
+      waitMs: 10_000,
+      until: { kind: "output", pattern: "CAT_READY" },
+    });
+    assert.equal(ready.matched?.line?.includes("CAT_READY"), true, "cat readiness marker must appear before cancel");
     const started = Date.now();
     const graceMs = process.platform === "win32" ? 5000 : 3000;
     const budgetMs = process.platform === "win32" ? 4500 : 1500;
@@ -415,7 +423,9 @@ test("a ptyView read is a viewport, and only a byte stream names a next page", {
   }
 });
 
-test("both bindings name a signal the same way", { skip: !pty || process.platform === "win32" }, async () => {
+test("both bindings name a signal the same way", {
+  skip: !pty ? "requires PTY support" : !signals ? "requires POSIX signal exit statuses" : false,
+}, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-signal-"));
   try {
     const ptyHandle = await registry.start({ command: "kill -TERM $$", binding: "pty", scope: "session" });

@@ -20,6 +20,7 @@ import {
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { CompletionCoordinator } from "../src/application/completion-coordinator.ts";
 import { makeRegistry, releaseGate, sleep, tempCwd, waitFor } from "./helpers.ts";
 
 const extensionPath = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "extension.ts");
@@ -220,6 +221,146 @@ function handleIdForCommand(context: TranscriptContext, command: string): string
     if (match) return match[0];
   }
   throw new Error(`no handle id for command: ${command}`);
+}
+
+function instrumentCompletionDelivery(harness: Harness): {
+  collect(ids: string[]): Promise<string>;
+  restore(): void;
+} {
+  const start = performance.now();
+  const rel = () => Math.round(performance.now() - start);
+  const instances = new Set<CompletionCoordinator>();
+  const trace: string[] = [];
+  const sessionEvents: string[] = [];
+  const push = (list: string[], entry: string) => {
+    if (list.length < 240) list.push(entry);
+  };
+
+  const proto = CompletionCoordinator.prototype as unknown as Record<string, (...args: any[]) => any>;
+  const originals = new Map<string, (...args: any[]) => any>();
+  const summarize = (instance: CompletionCoordinator) => {
+    const state = (instance as unknown as {
+      state: { claims: Map<string, number>; records: Map<string, unknown>; states: Map<string, string>; pending: string[] };
+    }).state;
+    return {
+      pending: state.pending,
+      states: [...state.states.entries()],
+      records: [...state.records.keys()],
+      claims: [...state.claims.entries()],
+    };
+  };
+
+  for (const method of [
+    "settle",
+    "claimSettles",
+    "releaseSettles",
+    "consumeSettles",
+    "takePending",
+    "takeRecovered",
+    "restoreDelivery",
+    "releaseAllClaims",
+  ]) {
+    originals.set(method, proto[method]!);
+    proto[method] = function (this: CompletionCoordinator, ...args: any[]) {
+      instances.add(this);
+      let detail = "";
+      if (method === "settle") {
+        const handle = args[0] as { id: string; consumedByAwait?: boolean; notifyOnCompletion?: boolean };
+        const record = args[1] as { delivery?: string };
+        detail = `id=${handle.id} consumedByAwait=${handle.consumedByAwait} notify=${handle.notifyOnCompletion} delivery=${record.delivery}`;
+      } else if (method === "takePending") {
+        detail = JSON.stringify(args[0] ?? {});
+      } else if (Array.isArray(args[0])) {
+        detail = args[0].join(",");
+      }
+      try {
+        const result = originals.get(method)!.apply(this, args);
+        const resultSummary = method === "takePending" && Array.isArray(result)
+          ? ` -> returned [${result.map((item: { id: string }) => item.id).join(",")}]`
+          : "";
+        push(trace, `${rel()}ms ${method} ${detail}${resultSummary} state=${JSON.stringify(summarize(this))}`);
+        return result;
+      } catch (error) {
+        push(trace, `${rel()}ms ${method} ${detail} threw ${String(error)}`);
+        throw error;
+      }
+    };
+  }
+
+  const runner = (harness.session as unknown as { _extensionRunner: any })._extensionRunner;
+  const originalEmitBoundary = runner.emitBoundary;
+  runner.emitBoundary = async function (this: unknown, event: { type: string }, buildContext: unknown) {
+    const started = rel();
+    try {
+      const result = await originalEmitBoundary.call(this, event, buildContext);
+      push(trace, `boundary ${event.type} ${started}->${rel()}ms continue=${result?.continue} entries=${(result?.entries ?? []).map((entry: { customType?: string; type: string }) => entry.customType ?? entry.type).join(",")}`);
+      return result;
+    } catch (error) {
+      push(trace, `boundary ${event.type} threw at ${rel()}ms: ${String(error)}`);
+      throw error;
+    }
+  };
+
+  const unsubscribe = harness.session.subscribe((event) => {
+    const raw = event as unknown as Record<string, unknown>;
+    const message = raw.message as { role?: string; customType?: string; toolName?: string } | undefined;
+    const tag = message
+      ? ` ${message.role ?? ""}${message.customType ? `:${message.customType}` : ""}${message.toolName ? `:${message.toolName}` : ""}`
+      : raw.toolName
+        ? ` ${String(raw.toolName)}`
+        : "";
+    push(sessionEvents, `${rel()}ms ${event.type}${tag}`);
+  });
+
+  const readJsonSafe = (path: string): unknown => {
+    try {
+      return JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+
+  return {
+    async collect(ids) {
+      const handleStates = [];
+      for (const id of ids) {
+        let status: unknown = null;
+        try {
+          status = (await harness.callToolResult("shell_status", { id })).structuredContent?.handles?.[0] ?? null;
+        } catch (error) {
+          status = { error: String(error) };
+        }
+        const typed = status as { log?: { dir?: string } } | null;
+        const dir = typed?.log?.dir;
+        handleStates.push({
+          id,
+          memory: status,
+          metaJson: dir ? readJsonSafe(join(dir, "meta.json")) : null,
+          completionJson: dir ? readJsonSafe(join(dir, "completion.json")) : null,
+          exitJson: dir ? readJsonSafe(join(dir, "exit.json")) : null,
+        });
+      }
+      const transcript = (harness.session.messages as unknown as Record<string, unknown>[]).map((message) => ({
+        role: message.role,
+        customType: message.customType,
+        toolName: message.toolName,
+        content: JSON.stringify(message.content ?? "").slice(0, 500),
+      }));
+      return JSON.stringify({
+        coordinators: [...instances].map((instance) => ({ snapshot: instance.snapshot(), summary: summarize(instance) })),
+        trace,
+        sessionEvents,
+        transcript,
+        handleStates,
+        extensionErrors: harness.errors,
+      });
+    },
+    restore() {
+      for (const [method, original] of originals) proto[method] = original;
+      runner.emitBoundary = originalEmitBoundary;
+      unsubscribe();
+    },
+  };
 }
 
 async function invokeAsyncShellCommand(
@@ -991,6 +1132,7 @@ for (const mode of ["print", "json"] as const) {
     const harness = await createHarness({ mode });
     const ids: string[] = [];
     let continuationSawCompletion = false;
+    const diagnostics = instrumentCompletionDelivery(harness);
     try {
       harness.faux.setResponses([
         fauxAssistantMessage(
@@ -1023,21 +1165,27 @@ for (const mode of ["print", "json"] as const) {
 
       await harness.session.prompt("start two commands and yield until completion");
 
-      assert.equal(continuationSawCompletion, true, "the completion must drive one continuation");
-      const completions = customMessages(harness.session, "async-shell-completion");
-      assert.equal(completions.length, 1, "the settle boundary delivers the sibling records together");
-      const completionText = JSON.stringify(completions[0]?.content);
-      for (const id of ids) {
-        assert.match(completionText, new RegExp(id));
-        const status = await harness.callToolResult("shell_status", { id });
-        assert.equal(status.structuredContent.handles[0].status, "completed");
-        assert.equal(
-          status.structuredContent.handles[0].consumedByAwait,
-          false,
-          "the lifecycle observer must leave delivery to the completion channel",
-        );
+      try {
+        assert.equal(continuationSawCompletion, true, "the completion must drive one continuation");
+        const completions = customMessages(harness.session, "async-shell-completion");
+        assert.equal(completions.length, 1, "the settle boundary delivers the sibling records together");
+        const completionText = JSON.stringify(completions[0]?.content);
+        for (const id of ids) {
+          assert.match(completionText, new RegExp(id));
+          const status = await harness.callToolResult("shell_status", { id });
+          assert.equal(status.structuredContent.handles[0].status, "completed");
+          assert.equal(
+            status.structuredContent.handles[0].consumedByAwait,
+            false,
+            "the lifecycle observer must leave delivery to the completion channel",
+          );
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`${message}\ncompletion-diagnostics: ${await diagnostics.collect(ids)}`, { cause: error });
       }
     } finally {
+      diagnostics.restore();
       harness.dispose();
       if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
       else process.env.PI_ASYNC_SHELL = previousShell;

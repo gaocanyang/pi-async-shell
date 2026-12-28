@@ -8,12 +8,12 @@ import type { ProcEntry, ProcIdentity, ProcessIdentity } from "../types.ts";
 
 export type ExecFile = (file: string, args: readonly string[]) => string;
 const nodeExec: ExecFile = (file, args) => execFileSync(file, [...args], {
-  encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 16 * 1024 * 1024,
+  encoding: "utf8", windowsHide: true, timeout: 2500, maxBuffer: 16 * 1024 * 1024,
 });
 
 const query = [
   "$ErrorActionPreference = 'Stop'",
-  "$rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } }})",
+  "$rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } }})",
   "ConvertTo-Json -InputObject $rows -Compress",
 ].join("; ");
 
@@ -43,49 +43,57 @@ export function parseCimProcesses(raw: string): ProcEntry[] {
   });
 }
 
-export function createWin32Identity(exec: ExecFile = nodeExec, now = () => performance.now()): ContainmentIdentity & { refresh(): void } {
+export type LockLiveness = "alive" | "dead" | "unknown";
+
+export function createWin32Identity(exec: ExecFile = nodeExec, now = () => performance.now()): ContainmentIdentity & {
+  refresh(): void;
+  lockLiveness(identity: ProcessIdentity): LockLiveness;
+} {
   let cachedBootId: string | undefined;
   let snapshot: ProcEntry[] = [];
   let byPid = new Map<number, ProcEntry>();
   let loadedOnce = false;
+  let lastQueryOk = false;
   let expires = -Infinity;
+  let retryAfter = -Infinity;
 
   function queryProcesses(): ProcEntry[] {
-    const args = ["-NoProfile", "-NonInteractive", "-Command", query];
-    try {
-      return parseCimProcesses(exec("powershell.exe", args));
-    } catch {
-      return parseCimProcesses(exec("powershell.exe", args));
-    }
+    const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query];
+    return parseCimProcesses(exec("powershell.exe", args));
   }
 
   function bootId(): string {
     return cachedBootId ??= String(Math.round((Date.now() - uptime() * 1000) / 10_000));
   }
 
-  function listProcesses(): ProcEntry[] {
-    if (now() >= expires) {
-      try {
-        snapshot = queryProcesses();
-        byPid = new Map(snapshot.map((row) => [row.pid, row]));
-        loadedOnce = true;
-        expires = now() + 250;
-      } catch (error) {
-        if (!loadedOnce) throw error;
-        expires = now() + 100;
-      }
+  function loadSnapshot(force: boolean): boolean {
+    if (now() < retryAfter) return false;
+    if (!force && now() < expires) return false;
+    try {
+      snapshot = queryProcesses();
+      byPid = new Map(snapshot.map((row) => [row.pid, row]));
+      loadedOnce = true;
+      lastQueryOk = true;
+      expires = now() + 250;
+      retryAfter = -Infinity;
+    } catch {
+      lastQueryOk = false;
+      retryAfter = now() + 1000;
+      expires = now() + 1000;
     }
+    return true;
+  }
+
+  function listProcesses(): ProcEntry[] {
+    loadSnapshot(false);
     return snapshot;
   }
 
   function readProcess(pid: number): ProcEntry | undefined {
-    listProcesses();
+    const queried = loadSnapshot(false);
     const cached = byPid.get(pid);
-    if (cached) return cached;
-    try {
-      refresh();
-      listProcesses();
-    } catch {}
+    if (cached || queried) return cached;
+    loadSnapshot(true);
     return byPid.get(pid);
   }
 
@@ -100,6 +108,13 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
 
   function identityAlive(identity: ProcessIdentity | undefined): boolean {
     return !!identity && identity.bootId === bootId() && readProcess(identity.pid)?.start === identity.start;
+  }
+
+  function lockLiveness(identity: ProcessIdentity): LockLiveness {
+    loadSnapshot(true);
+    if (!loadedOnce || !lastQueryOk) return "unknown";
+    if (identity.bootId !== bootId()) return "dead";
+    return byPid.get(identity.pid)?.start === identity.start ? "alive" : "dead";
   }
 
   function descendantsOf(roots: readonly ProcessIdentity[]): number[] {
@@ -124,12 +139,12 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
 
   return { bootId, readProcess, processIdentity, pgidOf: () => undefined, identityAlive,
     listProcesses, descendantsOf, groupMembers: () => [], taggedPids: () => [],
-    refresh };
+    refresh, lockLiveness };
 }
 
 const defaultIdentity = createWin32Identity();
 export const { bootId, readProcess, processIdentity, pgidOf, identityAlive, listProcesses,
-  descendantsOf, groupMembers, taggedPids, refresh } = defaultIdentity;
+  descendantsOf, groupMembers, taggedPids, refresh, lockLiveness } = defaultIdentity;
 
 export const WINDOWS_CONTAINMENT_NOTE = "Windows containment only verifies observed processes; detached descendants may survive.";
 

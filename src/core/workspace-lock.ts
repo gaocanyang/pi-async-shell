@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { randomBytes } from "node:crypto";
-import { linkSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { bootId, identityAlive, processIdentity, refreshProcessCache } from "./platform/identity.ts";
+import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { bootId, lockHolderLiveness, processIdentity } from "./platform/identity.ts";
 import type { RegistryPaths } from "./paths.ts";
 
 export interface LockHolder {
@@ -35,19 +35,29 @@ export function acquireWorkspaceLock(paths: RegistryPaths, sessionId: string): L
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
-      publishLock(paths.lockFile, holder);
+      writeFileSync(paths.lockFile, JSON.stringify(holder), { flag: "wx" });
       return { owned: true, holder };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") return { owned: false, reason: String(error) };
-      const existing = readLock(paths);
-      if (existing && lockHolderAlive(existing)) {
-        return { owned: false, holder: existing, reason: "another process owns this workspace" };
+      const found = readLockEntry(paths);
+      if (!found) continue;
+      const liveness = found.holder ? lockHolderLiveness(found.holder) : "dead";
+      if (liveness === "alive") {
+        return { owned: false, holder: found.holder, reason: "another process owns this workspace" };
       }
-      if (!removeStaleLock(paths, existing)) {
+      if (liveness === "unknown") {
+        return { owned: false, reason: "cannot verify workspace lock holder liveness" };
+      }
+      if (!removeStaleLockIfUnchanged(paths, found.raw)) {
         const current = readLock(paths);
-        if (current && lockHolderAlive(current)) {
+        if (!current) continue;
+        const currentLiveness = lockHolderLiveness(current);
+        if (currentLiveness === "alive") {
           return { owned: false, holder: current, reason: "another process owns this workspace" };
+        }
+        if (currentLiveness === "unknown") {
+          return { owned: false, reason: "cannot verify workspace lock holder liveness" };
         }
       }
     }
@@ -55,15 +65,29 @@ export function acquireWorkspaceLock(paths: RegistryPaths, sessionId: string): L
   return { owned: false, reason: "could not acquire the workspace lock" };
 }
 
-export function readLock(paths: RegistryPaths): LockHolder | undefined {
-  try {
-    const raw = readFileSync(paths.lockFile, "utf8");
-    const parsed = JSON.parse(raw) as LockHolder;
-    if (typeof parsed.pid !== "number" || typeof parsed.start !== "number") return undefined;
-    return parsed;
-  } catch {
-    return undefined;
+const TRANSIENT_LOCK_FAILURES = new Set([
+  "cannot read own process identity",
+  "cannot verify workspace lock holder liveness",
+  "could not acquire the workspace lock",
+]);
+
+export async function acquireWorkspaceLockAsync(
+  paths: RegistryPaths,
+  sessionId: string,
+  options?: { timeoutMs?: number; retryDelayMs?: number },
+): Promise<LockResult> {
+  const deadline = Date.now() + (options?.timeoutMs ?? 8_000);
+  const retryDelayMs = options?.retryDelayMs ?? 250;
+  let result = acquireWorkspaceLock(paths, sessionId);
+  while (!result.owned && result.reason && TRANSIENT_LOCK_FAILURES.has(result.reason) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    result = acquireWorkspaceLock(paths, sessionId);
   }
+  return result;
+}
+
+export function readLock(paths: RegistryPaths): LockHolder | undefined {
+  return readLockEntry(paths)?.holder;
 }
 
 export function releaseWorkspaceLock(paths: RegistryPaths, ownerToken: string): void {
@@ -82,46 +106,53 @@ export function releaseWorkspaceLock(paths: RegistryPaths, ownerToken: string): 
   restoreLock(temporary, paths.lockFile);
 }
 
-function removeStaleLock(paths: RegistryPaths, expected: LockHolder | undefined): boolean {
+export function removeStaleLockIfUnchanged(
+  paths: RegistryPaths,
+  expectedRaw: string,
+  hooks?: { afterRename?: () => void },
+): boolean {
   const temporary = `${paths.lockFile}.stale-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
-    linkSync(paths.lockFile, temporary);
+    renameSync(paths.lockFile, temporary);
   } catch {
     return false;
   }
+  hooks?.afterRename?.();
+  let movedRaw: string | undefined;
   try {
-    const moved = readLockFile(temporary);
-    const sameRecord = expected
-      ? moved?.pid === expected.pid && moved.start === expected.start && moved.ownerToken === expected.ownerToken
-      : !moved;
-    if (!sameRecord) return false;
-    try {
-      const current = lstatSync(paths.lockFile);
-      const linked = lstatSync(temporary);
-      if (current.dev !== linked.dev || current.ino !== linked.ino) return false;
-      safeUnlink(paths.lockFile);
-      return true;
-    } catch {
-      return false;
-    }
-  } finally {
+    movedRaw = readFileSync(temporary, "utf8");
+  } catch {}
+  if (movedRaw === expectedRaw) {
     safeUnlink(temporary);
+    return true;
+  }
+  restoreLock(temporary, paths.lockFile);
+  return false;
+}
+
+function readLockEntry(paths: RegistryPaths): { raw: string; holder?: LockHolder } | undefined {
+  try {
+    const raw = readFileSync(paths.lockFile, "utf8");
+    return { raw, holder: parseLock(raw) };
+  } catch {
+    return undefined;
   }
 }
 
-function publishLock(lockFile: string, holder: LockHolder): void {
-  const candidate = `${lockFile}.candidate-${process.pid}-${randomBytes(6).toString("hex")}`;
-  writeFileSync(candidate, JSON.stringify(holder), { flag: "wx" });
+function parseLock(raw: string): LockHolder | undefined {
   try {
-    linkSync(candidate, lockFile);
-  } finally {
-    safeUnlink(candidate);
+    const parsed = JSON.parse(raw) as LockHolder | null;
+    if (!parsed || typeof parsed !== "object") return undefined;
+    if (typeof parsed.pid !== "number" || typeof parsed.start !== "number") return undefined;
+    return parsed;
+  } catch {
+    return undefined;
   }
 }
 
 function readLockFile(path: string): LockHolder | undefined {
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as LockHolder;
+    return parseLock(readFileSync(path, "utf8"));
   } catch {
     return undefined;
   }
@@ -141,18 +172,5 @@ function safeUnlink(path: string): void {
 }
 
 function readStart(pid: number): number | undefined {
-  const first = processIdentity(pid)?.start;
-  if (first !== undefined || process.platform !== "win32") return first;
-  refreshProcessCache();
   return processIdentity(pid)?.start;
-}
-
-function lockHolderAlive(holder: LockHolder): boolean {
-  const identity = { bootId: holder.bootId, pid: holder.pid, start: holder.start };
-  if (process.platform !== "win32") return identityAlive(identity);
-  refreshProcessCache();
-  if (!identityAlive(identity)) return false;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-  refreshProcessCache();
-  return identityAlive(identity);
 }

@@ -3,13 +3,14 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { bootId } from "../src/core/platform/identity.ts";
 import { pty } from "../src/core/platform/capabilities.ts";
-import { acquireWorkspaceLock, readLock, releaseWorkspaceLock } from "../src/core/workspace-lock.ts";
+import { registryPaths } from "../src/core/paths.ts";
+import { acquireWorkspaceLock, acquireWorkspaceLockAsync, readLock, releaseWorkspaceLock, removeStaleLockIfUnchanged } from "../src/core/workspace-lock.ts";
 import { makeRegistry, releaseGate, tempCwd, waitFor } from "./helpers.ts";
 
 const producerPath = new URL("./fixtures/pty-producer.ts", import.meta.url).pathname;
@@ -315,6 +316,52 @@ test("releasing with an old owner token cannot remove a newer lock", async () =>
     assert.equal(readLock(registry.paths)?.ownerToken, replacement.ownerToken);
     releaseWorkspaceLock(registry.paths, replacement.ownerToken);
     assert.equal(readLock(registry.paths), undefined);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("stale lock cleanup never removes or overwrites a lock a competitor wrote after inspection", () => {
+  const cwd = tempCwd("pas-ws-reclaim-");
+  const lockDir = join(cwd, ".pi", "async-shell", "workspace");
+  mkdirSync(lockDir, { recursive: true });
+  const paths = registryPaths(cwd, "reclaim-test", process.pid);
+  const staleRecord = JSON.stringify({ bootId: bootId(), pid: 999_999, start: 1, sessionId: "dead", ownerToken: "stale-token" });
+  const competitorA = JSON.stringify({ bootId: bootId(), pid: process.pid, start: 2, sessionId: "live-a", ownerToken: "token-a" });
+  const competitorB = JSON.stringify({ bootId: bootId(), pid: process.pid, start: 3, sessionId: "live-b", ownerToken: "token-b" });
+
+  writeFileSync(paths.lockFile, staleRecord);
+  writeFileSync(paths.lockFile, competitorA);
+  assert.equal(removeStaleLockIfUnchanged(paths, staleRecord), false, "a lock replaced after inspection is not stale");
+  assert.equal(readFileSync(paths.lockFile, "utf8"), competitorA, "the competitor's lock is restored to the lock path");
+
+  writeFileSync(paths.lockFile, staleRecord);
+  const staleMoved = removeStaleLockIfUnchanged(paths, staleRecord, {
+    afterRename: () => writeFileSync(paths.lockFile, competitorB),
+  });
+  assert.equal(staleMoved, true, "only the private moved copy is removed on a match");
+  assert.equal(readFileSync(paths.lockFile, "utf8"), competitorB, "a new lock created after the rename is never unlinked");
+
+  writeFileSync(paths.lockFile, competitorA);
+  const displaced = removeStaleLockIfUnchanged(paths, staleRecord, {
+    afterRename: () => writeFileSync(paths.lockFile, competitorB),
+  });
+  assert.equal(displaced, false);
+  assert.equal(readFileSync(paths.lockFile, "utf8"), competitorB, "EEXIST restore never overwrites a newer lock at the lock path");
+  assert.deepEqual(readdirSync(lockDir).filter((name) => name.startsWith(".lock.stale-")), [], "no temporary stale files remain");
+});
+
+test("async workspace lock acquisition returns immediately when a live owner holds the lock", async () => {
+  const registry = makeRegistry(tempCwd("pas-ws-async-lock-"), { sessionId: "async-lock" });
+  try {
+    const first = acquireWorkspaceLock(registry.paths, "async-lock");
+    assert.equal(first.owned, true);
+    const started = Date.now();
+    const second = await acquireWorkspaceLockAsync(registry.paths, "other", { timeoutMs: 5_000, retryDelayMs: 200 });
+    assert.equal(second.owned, false);
+    assert.equal(second.reason, "another process owns this workspace");
+    assert.ok(Date.now() - started < 3_000, "a confirmed live owner is not retried for the timeout budget");
+    releaseWorkspaceLock(registry.paths, first.holder?.ownerToken ?? "");
   } finally {
     await registry.shutdown("quit");
   }

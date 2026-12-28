@@ -8,12 +8,15 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import piAsyncShell from "../src/extension.ts";
 import { identityAlive, processIdentity } from "../src/core/platform/identity.ts";
-import { capabilities } from "../src/core/platform/capabilities.ts";
+import { assertSupported, capabilities } from "../src/core/platform/capabilities.ts";
+import { WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
 import { ShellRegistry } from "../src/core/registry.ts";
 import { resolveShell } from "../src/core/shell-policy.ts";
 import type { ShellHandle } from "../src/core/types.ts";
-import { acquireWorkspaceLock } from "../src/core/workspace-lock.ts";
+import { acquireWorkspaceLockAsync } from "../src/core/workspace-lock.ts";
 import { tempCwd, waitFor } from "./helpers.ts";
 
 const windows = {
@@ -21,13 +24,96 @@ const windows = {
   timeout: 110_000,
 };
 
-test("disabled Windows runtime refuses registry creation", {
-  skip: process.platform !== "win32" || capabilities.supported,
-}, () => {
-  assert.throws(
-    () => new ShellRegistry({ cwd: tempCwd(), sessionId: "unsupported" }),
-    /does not support win32/,
-  );
+test("win32 platform support is enabled for registry creation", windows, async () => {
+  assert.doesNotThrow(() => assertSupported("win32"));
+  const registry = new ShellRegistry({ cwd: tempCwd("pas-win-supported-"), sessionId: "supported-win32" });
+  try {
+    assert.equal(registry.status().running, 0);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("shell_cancel tool output text states the Windows weak containment note", windows, async () => {
+  const handlers = new Map<string, ((event: any, ctx: ExtensionContext) => unknown)[]>();
+  const tools = new Map<string, { execute: (...args: any[]) => Promise<any> }>();
+  const fakePi = {
+    on(event: string, handler: (event: any, ctx: ExtensionContext) => unknown) {
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
+    },
+    registerTool(definition: { name: string; execute: (...args: any[]) => Promise<any> }) {
+      tools.set(definition.name, definition);
+    },
+    registerCommand() {},
+    getSettings() {
+      return { codemode: { mode: "on" } };
+    },
+    getActiveTools() {
+      return ["tool_search"];
+    },
+    sendMessage() {},
+  } as unknown as ExtensionAPI;
+  piAsyncShell(fakePi);
+
+  const sessionManager = { getSessionId: () => "cancel-note-session" };
+  const ctx = {
+    cwd: tempCwd("pas-cancel-note-"),
+    sessionManager,
+    mode: "tui",
+    hasUI: false,
+    ui: {
+      setStatus() {},
+      notify() {},
+      async select() {
+        return undefined;
+      },
+    },
+  } as unknown as ExtensionContext;
+  const emit = async (event: { type: string; [key: string]: unknown }) => {
+    for (const handler of handlers.get(event.type) ?? []) await handler(event, ctx);
+  };
+
+  await emit({ type: "session_start" });
+  let handleId: string | undefined;
+  try {
+    const started = await tools.get("shell_start")!.execute(
+      "start-cancel-note",
+      { command: "sleep 30", scope: "session", notify: false },
+      undefined,
+      undefined,
+      ctx,
+    );
+    handleId = started.structuredContent.id as string;
+    assert.match(handleId, /^sh_[0-9a-f]{8}$/);
+
+    const cancelled = await tools.get("shell_cancel")!.execute(
+      "cancel-note",
+      { ids: handleId, ladder: "force" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    const text = (cancelled.content as { type: string; text?: string }[])
+      .map((block) => block.text ?? "")
+      .join("\n");
+    assert.equal(cancelled.structuredContent.results[0].status, "cancelled");
+    assert.equal(cancelled.structuredContent.results[0].verifiedGone, true);
+    assert.ok(text.includes(handleId), text);
+    assert.match(text, /windows/i, text);
+    assert.match(text, /observed processes/i, text);
+    assert.match(text, /detached descendants may survive/i, text);
+    assert.ok(text.includes(WINDOWS_CONTAINMENT_NOTE), text);
+  } finally {
+    if (handleId) {
+      const alive = await tools.get("shell_status")!.execute("status-after", { id: handleId }, undefined, undefined, ctx);
+      if (alive.structuredContent.handles[0]?.status === "running") {
+        await tools.get("shell_cancel")!.execute("cleanup-cancel", { ids: handleId, ladder: "force" }, undefined, undefined, ctx);
+      }
+    }
+    await emit({ type: "session_shutdown", reason: "quit" });
+  }
 });
 
 const fixture = fileURLToPath(new URL("./fixtures/windows-owner.ts", import.meta.url));
@@ -58,7 +144,7 @@ for (const scope of ["session", "workspace"] as const) {
         return;
       }
       assert.ok(lstatSync(join(reader.paths.workspaceDir, handle.id)).isSymbolicLink(), "promotion uses a junction");
-      const lock = acquireWorkspaceLock(reader.paths, "adopter");
+      const lock = await acquireWorkspaceLockAsync(reader.paths, "adopter");
       assert.equal(lock.owned, true);
       reader.setWorkspaceOwner(lock.owned, lock.holder?.pid);
       assert.deepEqual((await reader.adoptWorkspace()).adopted, [handle.id]);
