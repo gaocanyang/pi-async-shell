@@ -34,6 +34,10 @@ export function makeRegistry(cwd: string, options: Partial<RegistryOptions> = {}
   });
 }
 
+export function shellPath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
 export function testShell(): string {
   return process.platform === "win32" ? resolveShell().shell : "/bin/sh";
 }

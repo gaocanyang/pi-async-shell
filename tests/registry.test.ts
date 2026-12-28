@@ -41,16 +41,20 @@ test("an unexpected supervisor exit cleans up the command without claiming it ne
   const registry = makeRegistry(tempCwd());
   let commandIdentity: ReturnType<typeof processIdentity>;
   try {
+    const command = process.platform === "win32"
+      ? `node -e 'const fs = require("fs"); const d = process.env.PI_ASYNC_SHELL_EXEC_DIR; fs.writeFileSync(d + "/command.pid", String(process.pid)); fs.writeFileSync(d + "/ready", ""); setInterval(() => {}, 1000);'`
+      : [
+          'echo $$ > "$PI_ASYNC_SHELL_EXEC_DIR/command.pid"',
+          'touch "$PI_ASYNC_SHELL_EXEC_DIR/ready"',
+          "exec sleep 30",
+        ].join(" && ");
     const handle = await registry.start({
-      command: [
-        'echo $$ > "$PI_ASYNC_SHELL_EXEC_DIR/command.pid"',
-        'touch "$PI_ASYNC_SHELL_EXEC_DIR/ready"',
-        "exec sleep 30",
-      ].join(" && "),
+      command,
       binding: "pipe",
       scope: "session",
     });
-    await registry.awaitHandles({ ids: handle.id, until: { kind: "ready" }, waitMs: 5000 });
+    const ready = await registry.awaitHandles({ ids: handle.id, until: { kind: "ready" }, waitMs: 10_000 });
+    assert.equal(ready.timedOutWaiting, false, "the command must signal readiness before killing its supervisor");
     const commandPid = Number(readFileSync(join(handle.log.dir, "command.pid"), "utf8").trim());
     assert.ok(commandPid > 1);
     commandIdentity = processIdentity(commandPid);

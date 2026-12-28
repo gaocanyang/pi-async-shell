@@ -784,7 +784,7 @@ export class ShellRegistry {
   async awaitHandles(
     params: ShellAwaitParams,
     signal?: AbortSignal,
-    options?: { consumeSettles?: boolean },
+    options?: { consumeSettles?: boolean; consumeOnTimeout?: boolean },
   ): Promise<ShellAwaitResult> {
     const ids = normalizeIds(params.ids);
     const execs = ids.map((id) => this.requireExecution(id));
@@ -877,7 +877,7 @@ export class ShellRegistry {
         for (const exec of execs) {
           if (isExecutionSettled(exec.lifecycle)) {
             outcomes.push({ ...exec.handle });
-            if (!aborted && options?.consumeSettles !== false) {
+            if (!aborted && options?.consumeSettles !== false && (options?.consumeOnTimeout !== false || !timedOutWaiting)) {
               exec.handle.consumedByAwait = true;
               exec.meta.consumedByAwait = true;
               this.persistLater(exec);

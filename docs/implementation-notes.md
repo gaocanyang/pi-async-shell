@@ -240,11 +240,13 @@ The fix is a claim taken before the wait, not a flag applied after it. A call th
 
 An aborted wait is not a delivery, because its result may never reach the model. `awaitHandles` therefore marks `consumedByAwait` only for a waiter that can still report: an abort returns the outcomes it observed and leaves the flag, its metadata and the completion record alone.
 
+A wait ended by its deadline timer (`timedOutWaiting: true`) is likewise not an inline delivery for `shell_start`. On a loaded runner the 1000 ms timer callback can run after `finalize` has already settled a handle: Windows CI run [52277652971](https://github.com/Zhuocheng-Lang/pi-async-shell/actions/runs/52277652971) recorded a `sleep 1.2` handle with `startedAt` to registry `endedAt` of 1527 ms that was still reported as `settledInline: true` (`Settled inside the 1.0s inline window`) with `consumedByAwait: true` in memory and `meta.json`, so the single-shot boundary delivered only its sibling in the completion message. `shell_start` now passes `consumeOnTimeout: false` and returns no inline result when `timedOutWaiting` is true, and `awaitHandles` leaves `consumedByAwait` unset on a deadline expiry for that caller; releasing the claim publishes the held record to the normal completion channel. `shell_await` keeps its `consumeOnTimeout` default and consumes the terminal `outcomes` it actually returns in its own tool result.
+
 The same rule covers a `workspace` record. An await that consumed one already delivered it as a tool result, so `workspaceCompletions` marks the record `.surfaced` instead of offering it at the next `session_start` as news from an unwatched execution.
 
 No execution changes state because a call stopped waiting.
 
-Evidence: `extension-e2e.test.ts` — "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel"; `workspace.test.ts` — "a workspace completion an await reported is not surfaced again".
+Evidence: `extension-e2e.test.ts` — "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel"; `workspace.test.ts` — "a workspace completion an await reported is not surfaced again"; `shell-service.test.ts` — "start hands late settles after the inline deadline to the completion channel without consuming them", "start consumes a genuine inline settle so the completion channel never duplicates it".
 
 ### 3.14 Timeout and await observe finalized cleanup, not status labels
 

@@ -5,11 +5,23 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { keyToBytes } from "../src/core/keys.ts";
+import { readScreenLog } from "../src/core/log-manager.ts";
 import { ptyInputPath } from "../src/core/spawn.ts";
 import { procfs, pty, signals } from "../src/core/platform/capabilities.ts";
 import { resolveShell } from "../src/core/shell-policy.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
+
+test("ptyView replays a recording captured from real Windows ConPTY bytes", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/conpty-redraw.ansi", import.meta.url));
+  const raw = readFileSync(fixture, "utf8");
+  assert.match(raw, /\x1b\[\?9001h/, "fixture carries ConPTY private-mode sequences captured on a Windows runner");
+  assert.match(raw, /progress 99%/);
+  const screen = await readScreenLog(fixture, { id: "sh_conpty_fixture", stream: "ptyView" }, { size: { cols: 80, rows: 24 } });
+  assert.match(screen.text, /final frame/);
+  assert.doesNotMatch(screen.text, /progress 10%/);
+});
 
 async function waitForStdin(dir: string, id: string): Promise<void> {
   if (process.platform === "win32") return;

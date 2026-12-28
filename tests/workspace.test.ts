@@ -75,9 +75,10 @@ test("a signal in the exit record outranks its exit code on adoption", async () 
 
 test("a workspace execution survives its parent and is re-adopted", async () => {
   const cwd = tempCwd("pas-ws-");
-  const produced = spawnSync(process.execPath, [producerPath, cwd, producerCommand, "exit", "pipe"], { encoding: "utf8", timeout: 30000 });
+  const command = `${releaseGate}; echo workspace-done`;
+  const produced = spawnSync(process.execPath, [producerPath, cwd, command, "exit", "pipe"], { encoding: "utf8", timeout: 30000 });
   assert.equal(produced.status, 0, produced.stderr);
-  const record = JSON.parse(produced.stdout.trim()) as { id: string };
+  const record = JSON.parse(produced.stdout.trim()) as { id: string; dir: string };
   assert.match(record.id, /^sh_[0-9a-f]{8}$/);
 
   const registry = makeRegistry(cwd, { sessionId: "adopter" });
@@ -85,6 +86,7 @@ test("a workspace execution survives its parent and is re-adopted", async () => 
   try {
     const adopted = await registry.adoptWorkspace();
     assert.deepEqual(adopted.adopted, [record.id]);
+    writeFileSync(join(record.dir, "release"), "");
 
     assert.equal(
       await waitFor(() => registry.status({ id: record.id }).handles[0]?.status === "completed", 10000),
