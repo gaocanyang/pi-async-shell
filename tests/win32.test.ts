@@ -68,6 +68,36 @@ test("Windows descendants follow orphan children of an exited root but never a r
   assert.deepEqual(identity.descendantsOf([root]), [], "a live pid reused with a different start time is never traversed");
 });
 
+test("Windows descendants cross exited intermediate processes observed in an earlier snapshot", () => {
+  const t0 = "20260101120000.000000+000";
+  const t1 = "20260101120001.000000+000";
+  const t2 = "20260101120002.000000+000";
+  let rows = [row(100, 0, t0), row(150, 100, t1), row(200, 150, t2)];
+  const identity = createWin32Identity(() => JSON.stringify(rows));
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+
+  rows = [row(200, 150, t2)];
+  identity.refresh();
+  assert.deepEqual(identity.descendantsOf([root]), [200]);
+});
+
+test("Windows verification never reports gone when the latest CIM snapshot query failed", async () => {
+  let now = 0;
+  let failCim = false;
+  const identity = createWin32Identity(() => {
+    if (failCim) throw new Error("spawnSync powershell.exe ETIMEDOUT");
+    return "[]";
+  }, () => now);
+  const containment = createWin32Containment(identity, () => "");
+  const roots = [{ bootId: identity.bootId(), pid: 100, start: 1 }];
+  assert.equal((await containment.verifyGone("tag", roots)).gone, true);
+
+  failCim = true;
+  now = 300;
+  assert.equal((await containment.verifyGone("tag", roots)).gone, false, "a failed CIM refresh cannot prove process absence");
+});
+
 test("Windows containment uses taskkill once for a live root and its observed tree", async () => {
   let rows = [row(100, 0), row(200, 100)];
   const identity = createWin32Identity(() => JSON.stringify(rows));

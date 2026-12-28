@@ -48,10 +48,12 @@ export type LockLiveness = "alive" | "dead" | "unknown";
 export function createWin32Identity(exec: ExecFile = nodeExec, now = () => performance.now()): ContainmentIdentity & {
   refresh(): void;
   lockLiveness(identity: ProcessIdentity): LockLiveness;
+  snapshotVerified(): boolean;
 } {
   let cachedBootId: string | undefined;
   let snapshot: ProcEntry[] = [];
   let byPid = new Map<number, ProcEntry>();
+  const history = new Map<number, ProcEntry & { seenAt: number }>();
   let loadedOnce = false;
   let lastQueryOk = false;
   let expires = -Infinity;
@@ -72,6 +74,11 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
     try {
       snapshot = queryProcesses();
       byPid = new Map(snapshot.map((row) => [row.pid, row]));
+      const seenNow = now();
+      for (const row of snapshot) history.set(row.pid, { ...row, seenAt: seenNow });
+      for (const [pid, entry] of history) {
+        if (seenNow - entry.seenAt > 60_000) history.delete(pid);
+      }
       loadedOnce = true;
       lastQueryOk = true;
       expires = now() + 250;
@@ -117,10 +124,15 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
     return byPid.get(identity.pid)?.start === identity.start ? "alive" : "dead";
   }
 
+  function snapshotVerified(): boolean {
+    return loadedOnce && lastQueryOk;
+  }
+
   function descendantsOf(roots: readonly ProcessIdentity[]): number[] {
     if (!roots.length) return [];
+    listProcesses();
     const byParent = new Map<number, ProcEntry[]>();
-    for (const row of listProcesses()) {
+    for (const row of history.values()) {
       let children = byParent.get(row.ppid);
       if (!children) byParent.set(row.ppid, children = []);
       children.push(row);
@@ -138,7 +150,7 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
       seen.add(parent.pid);
       for (const child of byParent.get(parent.pid) ?? []) {
         if (child.start >= parent.start && child.pid !== parent.pid && !seen.has(child.pid)) {
-          queue.push({ ...parent, pid: child.pid, start: child.start });
+          queue.push({ bootId: parent.bootId, pid: child.pid, start: child.start });
         }
       }
     }
@@ -147,7 +159,7 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
 
   return { bootId, readProcess, processIdentity, pgidOf: () => undefined, identityAlive,
     listProcesses, descendantsOf, groupMembers: () => [], taggedPids: () => [],
-    refresh, lockLiveness };
+    refresh, lockLiveness, snapshotVerified };
 }
 
 const defaultIdentity = createWin32Identity();
@@ -161,6 +173,7 @@ export function createWin32Containment(identity = createWin32Identity(), exec: E
     processGroups: false,
     verificationNote: WINDOWS_CONTAINMENT_NOTE,
     refresh: identity.refresh,
+    snapshotVerified: identity.snapshotVerified,
     postKill(roots) {
       const covered = new Set<number>();
       for (const root of roots) {

@@ -42,8 +42,9 @@ export class ShellService {
   }
 
   async start(input: ShellStartInput, context: ShellCallContext = {}): Promise<ShellStartApplicationResult> {
+    const startedAtMs = performance.now();
     const started = await this.controller.start(input);
-    const settled = await this.holdForSettle(started, context.signal);
+    const settled = await this.holdForSettle(started, context.signal, startedAtMs + DEFAULT_INLINE_SETTLE_MS);
     const reported = settled ?? started;
     let preview: string | undefined;
     let previewTruncated: boolean | undefined;
@@ -68,12 +69,14 @@ export class ShellService {
 
   private async holdForSettle(
     started: ShellHandle,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    deadlineMs: number,
   ): Promise<ShellHandle | undefined> {
-    if (signal?.aborted) return undefined;
+    const remainingMs = Math.ceil(deadlineMs - performance.now());
+    if (signal?.aborted || remainingMs <= 0) return undefined;
     return this.completions.withClaim([started.id], async (ticket) => {
       const outcome = await this.controller.awaitHandles(
-        { ids: started.id, waitMs: DEFAULT_INLINE_SETTLE_MS, includeOutputPreview: false },
+        { ids: started.id, waitMs: remainingMs, includeOutputPreview: false },
         signal,
         { consumeOnTimeout: false },
       );

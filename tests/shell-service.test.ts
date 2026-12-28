@@ -140,7 +140,9 @@ test("start forwards parameters, settles inline within the 1s window, and return
   const output = await service.start(input, { signal: controller.signal });
 
   assert.deepEqual(calls.start, input);
-  assert.deepEqual(calls.await, { ids: started.id, waitMs: 1_000, includeOutputPreview: false });
+  const awaitCall = calls.await as { ids: string; waitMs: number; includeOutputPreview: boolean };
+  assert.deepEqual({ ...awaitCall, waitMs: 1_000 }, { ids: started.id, waitMs: 1_000, includeOutputPreview: false });
+  assert.ok(awaitCall.waitMs > 990 && awaitCall.waitMs <= 1_000);
   assert.equal(calls.signal, controller.signal);
   assert.deepEqual(calls.read, { id: started.id, mode: "tail", lines: 20 });
   assert.equal(output.handle, settled);
@@ -188,6 +190,26 @@ test("start hands late settles after the inline deadline to the completion chann
   assert.equal(settled.consumedByAwait ?? false, false, "a settle past the inline deadline is not marked consumedByAwait");
   assert.deepEqual(coordinator.takePending().map((item) => item.id), [started.id], "the completion reaches the normal channel once");
   assert.deepEqual(coordinator.takePending(), []);
+});
+
+test("start spends no extra inline hold when admission already consumed the 1s window", async () => {
+  const started = handle("sh_slow_admission");
+  let awaitCalls = 0;
+  const coordinator = new CompletionCoordinator();
+  const kernel = unusedKernel({
+    async start() {
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      return started;
+    },
+    async awaitHandles() {
+      awaitCalls += 1;
+      return awaitResult();
+    },
+  });
+  const service = new ShellService(kernel, coordinator);
+  const output = await service.start({ command: "echo slow-admission" });
+  assert.equal(awaitCalls, 0, "no second inline window starts after admission exhausted the 1s budget");
+  assert.equal(output.settledInline, false);
 });
 
 test("start consumes a genuine inline settle so the completion channel never duplicates it", async () => {

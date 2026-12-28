@@ -38,6 +38,7 @@ interface ContainmentOptions {
   postKill?: (roots: readonly ProcessIdentity[]) => void;
   verificationNote?: string;
   refresh?: () => void;
+  snapshotVerified?: () => boolean;
 }
 
 export interface FenceResult {
@@ -176,7 +177,8 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
     for (const known of identities) {
       if (identity.identityAlive(known)) alive.add(known.pid);
     }
-    return { gone: alive.size === 0, remaining: [...alive], ...(platform.verificationNote ? { note: platform.verificationNote } : {}) };
+    const verified = (identities.length === 0 && groups.length === 0) || !platform.snapshotVerified ? true : platform.snapshotVerified();
+    return { gone: alive.size === 0 && verified, remaining: [...alive], ...(platform.verificationNote ? { note: platform.verificationNote } : {}) };
   }
 
   return { fence, signalGroup, verifyGone };

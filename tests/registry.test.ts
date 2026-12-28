@@ -12,7 +12,7 @@ import { pty, signals } from "../src/core/platform/capabilities.ts";
 import { MAX_READ_BYTES } from "../src/core/log-manager.ts";
 
 const setsidAvailable = signals && spawnSync("setsid", ["true"], { stdio: "ignore" }).status === 0;
-import { makeRegistry, sleep, tempCwd, testShell, waitFor } from "./helpers.ts";
+import { makeRegistry, releaseGate, sleep, tempCwd, testShell, waitFor } from "./helpers.ts";
 import type { CompletionRecord } from "../src/core/types.ts";
 
 test("a supervisor that dies before it seals an outcome fails the execution", async () => {
@@ -210,19 +210,23 @@ test("aborting an await detaches the waiter only", async () => {
 
 test("an output wait deadline holds after an event-loop stall instead of reporting a late inline settle", async () => {
   const registry = makeRegistry(tempCwd("pas-await-stall-"));
+  let helper: ReturnType<typeof spawn> | undefined;
   try {
-    const handle = await registry.start({ command: "sleep 0.2; echo done", scope: "session" });
+    const handle = await registry.start({ command: `${releaseGate}; echo done`, scope: "session" });
+    const releasePath = join(handle.log.dir, "release");
+    helper = spawn(process.execPath, ["-e", `setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(releasePath)}, ""), 150)`], { stdio: "ignore" });
     const pending = registry.awaitHandles(
       { ids: handle.id, waitMs: 50 },
       undefined,
       { consumeOnTimeout: false },
     );
-    const busyUntil = performance.now() + 400;
+    const busyUntil = performance.now() + 700;
     while (performance.now() < busyUntil) {}
     const result = await pending;
     assert.equal(result.timedOutWaiting, true, "a deadline that elapsed during an event-loop stall is timed out");
     assert.equal(Boolean(registry.status({ id: handle.id }).handles[0]?.consumedByAwait), false, "the late settle is not marked consumedByAwait");
   } finally {
+    if (helper && helper.exitCode === null) helper.kill("SIGKILL");
     await registry.shutdown("quit");
   }
 });
