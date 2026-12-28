@@ -7,19 +7,19 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { join } from "node:path";
 import { test } from "node:test";
 import { fence, verifyGone } from "../src/core/platform/containment.ts";
-import { identityAlive, processIdentity, readProcStat, taggedPids } from "../src/core/platform/identity.ts";
+import { identityAlive, processIdentity, readProcStat, refreshProcessCache, taggedPids } from "../src/core/platform/identity.ts";
 import { pty, signals } from "../src/core/platform/capabilities.ts";
 import { MAX_READ_BYTES } from "../src/core/log-manager.ts";
 
 const setsidAvailable = signals && spawnSync("setsid", ["true"], { stdio: "ignore" }).status === 0;
-import { makeRegistry, sleep, tempCwd, waitFor } from "./helpers.ts";
+import { makeRegistry, sleep, tempCwd, testShell, waitFor } from "./helpers.ts";
 import type { CompletionRecord } from "../src/core/types.ts";
 
 test("a supervisor that dies before it seals an outcome fails the execution", async () => {
   const registry = makeRegistry(tempCwd(), {
     env: {
       ...process.env,
-      PI_ASYNC_SHELL: "/bin/sh",
+      PI_ASYNC_SHELL: testShell(),
       NODE_OPTIONS: "--pi-async-shell-no-such-option",
     },
   });
@@ -37,7 +37,7 @@ test("a supervisor that dies before it seals an outcome fails the execution", as
   }
 });
 
-test("an unexpected supervisor exit cleans up the command without claiming it never ran", { skip: !signals }, async () => {
+test("an unexpected supervisor exit cleans up the command without claiming it never ran", async () => {
   const registry = makeRegistry(tempCwd());
   let commandIdentity: ReturnType<typeof processIdentity>;
   try {
@@ -103,7 +103,7 @@ for (const scope of ["session", "workspace"] as const) {
 test(`the ${scope} pipe log cap drains instead of killing or blocking the child`, async () => {
   const cwd = tempCwd();
   const registry = makeRegistry(cwd, {
-    env: { ...process.env, PI_ASYNC_SHELL: "/bin/sh", PI_ASYNC_SHELL_MAX_LOG_BYTES: "65536" },
+    env: { ...process.env, PI_ASYNC_SHELL: testShell(), PI_ASYNC_SHELL_MAX_LOG_BYTES: "65536" },
   });
   registry.setWorkspaceOwner(true);
   try {
@@ -163,11 +163,17 @@ test("an expired await does not kill the work", async () => {
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({ command: "sleep 60", scope: "session" });
+    const supervisor = process.platform === "win32" && handle.pid ? processIdentity(handle.pid) : undefined;
     const result = await registry.awaitHandles({ ids: handle.id, waitMs: 300 });
     assert.equal(result.timedOutWaiting, true);
     assert.equal(result.settled, false);
     assert.equal(result.stillRunning.length, 1);
-    assert.ok(taggedPids(handle.id).length > 0, "the process must still be running");
+    if (process.platform === "win32") {
+      refreshProcessCache();
+      assert.equal(identityAlive(supervisor), true, "the supervisor must still be running");
+    } else {
+      assert.ok(taggedPids(handle.id).length > 0, "the process must still be running");
+    }
   } finally {
     await registry.shutdown("quit");
   }
@@ -179,9 +185,15 @@ test("aborting an await detaches the waiter only", async () => {
     const handle = await registry.start({ command: "sleep 60", scope: "session" });
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 100);
+    const supervisor = process.platform === "win32" && handle.pid ? processIdentity(handle.pid) : undefined;
     const result = await registry.awaitHandles({ ids: handle.id, waitMs: 5000 }, controller.signal);
     assert.equal(result.timedOutWaiting, true);
-    assert.ok(taggedPids(handle.id).length > 0, "aborting a wait must not cancel the producer");
+    if (process.platform === "win32") {
+      refreshProcessCache();
+      assert.equal(identityAlive(supervisor), true, "aborting a wait must not cancel the supervisor");
+    } else {
+      assert.ok(taggedPids(handle.id).length > 0, "aborting a wait must not cancel the producer");
+    }
     const status = registry.status({ id: handle.id });
     assert.equal(status.handles[0]?.status, "running");
   } finally {
@@ -291,14 +303,21 @@ test("an await pattern matches a prompt before a newline arrives", { skip: !pty 
       waitMs: 2000,
     });
     assert.equal(result.timedOutWaiting, false);
-    assert.equal(result.matched?.line, "Proceed? ");
+    if (process.platform === "win32") {
+      assert.match(result.matched?.line ?? "", /Proceed\?/);
+      assert.doesNotMatch(result.matched?.line ?? "", /\n/);
+    } else {
+      assert.equal(result.matched?.line, "Proceed? ");
+    }
     assert.equal(result.stillRunning.length, 1);
   } finally {
     await registry.shutdown("quit");
   }
 });
 
-test("cancel proves the tree is gone, including a setsid escapee", { skip: !setsidAvailable }, async () => {
+test("cancel proves the tree is gone, including a setsid escapee", {
+  skip: !setsidAvailable ? "requires POSIX setsid(1) session escape" : false,
+}, async () => {
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({
@@ -315,7 +334,9 @@ test("cancel proves the tree is gone, including a setsid escapee", { skip: !sets
   }
 });
 
-test("the fence reaches a child that cleared its env and lost its parent", { skip: !signals }, async () => {
+test("the fence reaches a child that cleared its env and lost its parent", {
+  skip: !signals ? "requires POSIX environment-tag process lookup" : false,
+}, async () => {
   const pidFile = join(tempCwd("pas-fence-"), "escapee.pid");
   const child = spawn("/bin/sh", ["-c", `env -i /bin/sh -c 'echo $$ > ${pidFile}; sleep 60' &`], {
     detached: true,
@@ -360,7 +381,9 @@ test("the fence reaches a child that cleared its env and lost its parent", { ski
   }
 });
 
-test("graceful cancel uses SIGTERM before the fence", { skip: !signals }, async () => {
+test("graceful cancel uses SIGTERM before the fence", {
+  skip: !signals ? "requires POSIX SIGTERM graceful ladder" : false,
+}, async () => {
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({
@@ -470,9 +493,14 @@ test("timeoutSeconds settles as timed-out through the ladder", async () => {
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({ command: "sleep 60", timeoutSeconds: 1, scope: "session" });
+    const supervisor = process.platform === "win32" && handle.pid ? processIdentity(handle.pid) : undefined;
     const result = await registry.awaitHandles({ ids: handle.id, waitMs: 15000 });
     assert.equal(result.settled, true);
     assert.equal(result.outcomes[0]?.status, "timed-out");
+    if (process.platform === "win32") {
+      refreshProcessCache();
+      assert.equal(identityAlive(supervisor), false, "a timed-out supervisor must not survive");
+    }
     const tagged = taggedPids(handle.id);
     assert.deepEqual(
       tagged,
@@ -888,7 +916,7 @@ test("unknown handles are refused with a clear message", async () => {
 
 test("workspace pipe stderr stays separate even when it is empty", async () => {
   const registry = makeRegistry(tempCwd("pas-ws-stream-"), {
-    env: { ...process.env, PI_ASYNC_SHELL: "/bin/sh" },
+    env: { ...process.env, PI_ASYNC_SHELL: testShell() },
   });
   registry.setWorkspaceOwner(true);
   try {
@@ -914,7 +942,7 @@ test("supervisor log write failures write log-error.json and surface in read and
   const supervisor = join(process.cwd(), "src/core/supervisor/pipe-supervisor.mjs");
   const run = spawnSync(
     process.execPath,
-    [supervisor, blockedDir, "/bin/sh", JSON.stringify(["-c", "printf 'payload'"]) , "0", "65536"],
+    [supervisor, blockedDir, testShell(), JSON.stringify(["-c", "printf 'payload'"]) , "0", "65536"],
     { encoding: "utf8", timeout: 10_000 },
   );
   assert.equal(run.status, 0, run.stderr);

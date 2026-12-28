@@ -13,7 +13,7 @@ import { registryPaths } from "../src/core/paths.ts";
 import { acquireWorkspaceLock, acquireWorkspaceLockAsync, readLock, releaseWorkspaceLock, removeStaleLockIfUnchanged } from "../src/core/workspace-lock.ts";
 import { makeRegistry, releaseGate, tempCwd, waitFor } from "./helpers.ts";
 
-const producerPath = new URL("./fixtures/pty-producer.ts", import.meta.url).pathname;
+const producerPath = fileURLToPath(new URL("./fixtures/pty-producer.ts", import.meta.url));
 const producerCommand = "sh -c 'sleep 0.8; echo workspace-done'";
 
 function writeRunningWorkspaceRecord(

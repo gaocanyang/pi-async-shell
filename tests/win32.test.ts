@@ -49,6 +49,25 @@ test("Windows caches CIM snapshots and checks creation times before following pi
   assert.equal(calls, 2);
 });
 
+test("Windows descendants follow orphan children of an exited root but never a reused pid", () => {
+  const t0 = "20260101120000.000000+000";
+  const tLater = "20260101120005.000000+000";
+  const tEarlier = "20260101115900.000000+000";
+  const tReuse = "20260101120100.000000+000";
+  let rows = [row(100, 0, t0), row(200, 100, tLater), row(300, 100, tEarlier)];
+  const identity = createWin32Identity(() => JSON.stringify(rows));
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+
+  rows = [row(200, 100, tLater), row(300, 100, tEarlier)];
+  identity.refresh();
+  assert.deepEqual(identity.descendantsOf([root]), [200], "children of an exited root are found by parent id and start time");
+
+  rows = [row(100, 0, tReuse), row(500, 100, tLater), row(200, 100, tLater)];
+  identity.refresh();
+  assert.deepEqual(identity.descendantsOf([root]), [], "a live pid reused with a different start time is never traversed");
+});
+
 test("Windows containment uses taskkill once for a live root and its observed tree", async () => {
   let rows = [row(100, 0), row(200, 100)];
   const identity = createWin32Identity(() => JSON.stringify(rows));

@@ -21,7 +21,7 @@ import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-wo
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { CompletionCoordinator } from "../src/application/completion-coordinator.ts";
-import { makeRegistry, releaseGate, sleep, tempCwd, waitFor } from "./helpers.ts";
+import { makeRegistry, releaseGate, sleep, tempCwd, testShell, waitFor } from "./helpers.ts";
 
 const extensionPath = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "extension.ts");
 
@@ -395,7 +395,7 @@ async function invokeAsyncShellCommand(
 
 test("a real Pi session discovers all seven shell tools and runs a command end to end", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness({ mode: "tui", nativeHost: true });
   try {
     assert.deepEqual(harness.errors, [], "the extension must load before tools are inspected");
@@ -581,7 +581,7 @@ test("a real Pi session discovers all seven shell tools and runs a command end t
 test("a fresh default host keeps every shell tool callable without tool_search or codemode", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousExposure = process.env.PI_ASYNC_SHELL_EXPOSURE;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   delete process.env.PI_ASYNC_SHELL_EXPOSURE;
   const harness = await createHarness({ freshDefault: true, mode: "tui" });
   try {
@@ -642,7 +642,7 @@ test("a fresh default host keeps every shell tool callable without tool_search o
 
 test("codemode reaches a directly visible tool through real nested host events", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const calls: Record<string, any>[] = [];
   const observer = (pi: ExtensionAPI) => {
     pi.on("tool_call", async (event) => {
@@ -684,7 +684,7 @@ test("codemode reaches a directly visible tool through real nested host events",
 
 test("ctx.executeTool preserves shell identity, nested events, and permission blocks", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const calls: Record<string, any>[] = [];
   let blocked = false;
   const observer = (pi: ExtensionAPI) => {
@@ -741,7 +741,7 @@ test("ctx.executeTool preserves shell identity, nested events, and permission bl
 
 test("ctx.executeTool reaches all six deferred operations through real host validation", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const outcomes: { name: string; isError?: boolean; structured?: any }[] = [];
   const caller = (pi: ExtensionAPI) => {
     pi.registerTool({
@@ -805,7 +805,7 @@ test("ctx.executeTool reaches all six deferred operations through real host vali
 
 test("a command that settles inside the start call returns its result there", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const result = await harness.callToolResult("shell_start", {
@@ -832,7 +832,7 @@ test("a command that settles inside the start call returns its result there", { 
 
 test("an await that reports the settle does not announce it again", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await harness.callTool("shell_start", {
@@ -857,7 +857,7 @@ test("an await that reports the settle does not announce it again", { timeout: 1
 test("an await in mode all holds a sibling's settle until both are reported", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
   const harness = await createHarness();
   try {
@@ -907,7 +907,7 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
 test("two waits on one handle both report the exit and neither is announced", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
   const harness = await createHarness();
   try {
@@ -947,7 +947,7 @@ test("two waits on one handle both report the exit and neither is announced", { 
 test("a wait that expires before the exit leaves the outcome to the completion channel", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
   const harness = await createHarness();
   try {
@@ -974,7 +974,7 @@ test("a wait that expires before the exit leaves the outcome to the completion c
 
 test("a readiness wait leaves a later exit to the completion channel", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await harness.callToolResult("shell_start", {
@@ -1002,7 +1002,7 @@ test("a readiness wait leaves a later exit to the completion channel", { timeout
 test("an aborted await hands its held settle back to the completion channel", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
   const harness = await createHarness();
   try {
@@ -1056,7 +1056,7 @@ test("an aborted await hands its held settle back to the completion channel", { 
 
 test("a command that outlives the inline window keeps the handle and still notifies", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const startedAt = Date.now();
@@ -1083,7 +1083,7 @@ test("a command that outlives the inline window keeps the handle and still notif
 
 test("a command inside the 1s inline window settles inline without a completion notice", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await harness.callTool("shell_start", {
@@ -1102,7 +1102,7 @@ test("a command inside the 1s inline window settles inline without a completion 
 
 test("a default session execution survives agent settling in a resident session", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness({ mode: "tui" });
   try {
     const started = await harness.callTool("shell_start", { command: "sleep 30" });
@@ -1127,7 +1127,7 @@ for (const mode of ["print", "json"] as const) {
   test(mode + " mode holds settlement for waking session work", { timeout: 120_000 }, async () => {
     const previousShell = process.env.PI_ASYNC_SHELL;
     const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
-    process.env.PI_ASYNC_SHELL = "/bin/sh";
+    process.env.PI_ASYNC_SHELL = testShell();
     process.env.PI_ASYNC_SHELL_COALESCE_MS = "5000";
     const harness = await createHarness({ mode });
     const ids: string[] = [];
@@ -1197,7 +1197,7 @@ for (const mode of ["print", "json"] as const) {
 
 test("print mode releases ready and non-waking companions to session shutdown", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness({ mode: "print" });
   const handles: any[] = [];
   try {
@@ -1249,7 +1249,7 @@ test("print mode releases ready and non-waking companions to session shutdown", 
 
 test("a disposed single-shot session releases its hold without reading a stale context", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness({ mode: "print" });
   let endedTurn = false;
   let settled = false;
@@ -1301,7 +1301,7 @@ test("a disposed single-shot session releases its hold without reading a stale c
 
 test("a disposed session cannot deliver completions into its replacement", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const gate = join(tempCwd("pas-disposed-"), "open");
   const command = "while [ ! -f " + gate + " ]; do sleep 0.01; done; echo disposed-session-output";
   const first = await createHarness();
@@ -1340,7 +1340,7 @@ test("a disposed session cannot deliver completions into its replacement", { tim
 
 test("the async-shell command runs, reads, lists, and cancels without duplicate UI output", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await invokeAsyncShellCommand(harness, "run echo command-driven");
@@ -1373,7 +1373,7 @@ test("the async-shell command runs, reads, lists, and cancels without duplicate 
 
 test("workspace completions surface when a new Pi session adopts their records", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const cwd = tempCwd("pas-e2e-workspace-");
   const producer = makeRegistry(cwd, { sessionId: "offline-producer" });
   producer.setWorkspaceOwner(true);
@@ -1406,7 +1406,7 @@ test("workspace completions surface when a new Pi session adopts their records",
 
 test("three completions coalesce into one message", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness({ mode: "tui" });
   const gate = join(tempCwd("pas-gate-"), "open");
   const waitForGate = (label: string) => `while [ ! -f ${gate} ]; do sleep 0.01; done; echo ${label}`;
@@ -1447,7 +1447,7 @@ test("three completions coalesce into one message", { timeout: 120_000 }, async 
 
 test("a completion steers into the next LLM call of a running turn", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness({ nativeHost: true });
   const seen: boolean[] = [];
   try {
@@ -1483,7 +1483,7 @@ test("a completion steers into the next LLM call of a running turn", { timeout: 
 
 test("oversized wait values are clamped with a note while start uses the 1s inline window", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await harness.callToolResult("shell_start", {
@@ -1514,7 +1514,7 @@ test("oversized wait values are clamped with a note while start uses the 1s inli
 
 test("an expired wait note tells the agent to end the turn only when completion can resume it", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   const started: string[] = [];
   const start = async (input: Record<string, unknown>): Promise<string> => {
@@ -1554,7 +1554,7 @@ test("an expired wait note tells the agent to end the turn only when completion 
 
 test("real Pi passes start readiness and unified output waits through the tool contract", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await harness.callToolResult("shell_start", {
@@ -1587,7 +1587,7 @@ test("real Pi passes start readiness and unified output waits through the tool c
 
 test("shell_read resumes appended output with an opaque cursor", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const gate = join(tempCwd("pas-cursor-e2e-"), "go");
   const harness = await createHarness();
   try {
@@ -1617,7 +1617,7 @@ test("shell_read resumes appended output with an opaque cursor", { timeout: 120_
 
 test("shell_read prints (no output) once and hides a cursor a grep cannot page", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   const textOf = (result: { content?: unknown }) =>
     (result.content as { text?: string }[]).map((block) => block.text ?? "").join("\n");
@@ -1662,7 +1662,7 @@ test("shell_read prints (no output) once and hides a cursor a grep cannot page",
 
 test("shell_read reads from the start with mode head", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await harness.callTool("shell_start", {
@@ -1682,11 +1682,11 @@ test("shell_read reads from the start with mode head", { timeout: 120_000 }, asy
 });
 
 test("bash pipelines report a failed stage and failure summaries carry the error", {
-  skip: !existsSync("/bin/bash"),
+  skip: process.platform !== "win32" && !existsSync("/bin/bash") ? "requires /bin/bash" : false,
   timeout: 120_000,
 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/bash";
+  process.env.PI_ASYNC_SHELL = process.platform === "win32" ? testShell() : "/bin/bash";
   const harness = await createHarness();
   try {
     const inline = await harness.callToolResult("shell_start", {
@@ -1721,7 +1721,7 @@ test("bash pipelines report a failed stage and failure summaries carry the error
 
 test("inline settle handles undefined and aborted signals without losing notifications", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const normal = await harness.callToolResult(
@@ -1775,7 +1775,7 @@ test("inline settle handles undefined and aborted signals without losing notific
 test("/reload carries pending completion ownership and delivered identities", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "3000";
   const harness = await createHarness();
   try {
@@ -1819,7 +1819,7 @@ test("/reload carries pending completion ownership and delivered identities", { 
 
 test("/reload hands live handles to the new activation", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const harness = await createHarness();
   try {
     const started = await harness.callTool("shell_start", { command: "sleep 30", scope: "session" });

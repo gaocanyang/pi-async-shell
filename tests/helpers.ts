@@ -34,6 +34,10 @@ export function makeRegistry(cwd: string, options: Partial<RegistryOptions> = {}
   });
 }
 
+export function testShell(): string {
+  return process.platform === "win32" ? resolveShell().shell : "/bin/sh";
+}
+
 export async function waitFor(
   predicate: () => boolean | Promise<boolean>,
   timeoutMs = 5000,

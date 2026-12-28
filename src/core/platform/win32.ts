@@ -126,15 +126,23 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
       children.push(row);
     }
     const seen = new Set<number>();
-    const queue = roots.filter((root) => root.bootId === bootId() && byPid.get(root.pid)?.start === root.start);
+    const queue: ProcessIdentity[] = [];
+    for (const root of roots) {
+      if (root.bootId !== bootId()) continue;
+      const live = byPid.get(root.pid);
+      if (live && live.start !== root.start) continue;
+      queue.push(root);
+    }
     for (const parent of queue) {
       if (seen.has(parent.pid)) continue;
       seen.add(parent.pid);
       for (const child of byParent.get(parent.pid) ?? []) {
-        if (child.start >= parent.start) queue.push({ ...parent, pid: child.pid, start: child.start });
+        if (child.start >= parent.start && child.pid !== parent.pid && !seen.has(child.pid)) {
+          queue.push({ ...parent, pid: child.pid, start: child.start });
+        }
       }
     }
-    return [...seen];
+    return [...seen].filter((pid) => byPid.has(pid));
   }
 
   return { bootId, readProcess, processIdentity, pgidOf: () => undefined, identityAlive,

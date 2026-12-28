@@ -565,7 +565,7 @@ export class ShellRegistry {
       exitCode: null,
       signal: null,
       error: !verification.gone
-        ? `the supervisor ${how}; descendant cleanup could not be verified: ${verification.remaining.join(", ")}`
+        ? `the supervisor ${how} before writing an exit record; descendant cleanup could not be verified${verification.remaining.length ? `: ${verification.remaining.join(", ")}` : ""}; the command's outcome is unknown; see supervisor.log`
         : stopping
           ? undefined
           : `the supervisor ${how} before writing an exit record; the command's outcome is unknown; see supervisor.log`,
